@@ -32,6 +32,10 @@ PlasmoidItem {
     toolTipSubText: st && st.problems.length ? st.problems.join("\n") : (st ? (st.vpn.connected ? "ExpressVPN " + st.vpn.region : "Trusted network " + st.network.name) + " · " + st.host.name + " " + Math.round(st.host.rtt_ms || 0) + " ms" : "")
 
     preferredRepresentation: Plasmoid.formFactor === PlasmaCore.Types.Planar ? fullRepresentation : compactRepresentation
+    // Show the full view whenever there's room for it; without these Plasma
+    // uses the full view's minimum size and drops to the icon too eagerly
+    switchWidth: Kirigami.Units.gridUnit * 14
+    switchHeight: Kirigami.Units.gridUnit * 10
 
     // Rows come from tsvpn_status.py, so the widget, tray and CLI always agree
     function rows() { return st && st.rows ? st.rows : [] }
