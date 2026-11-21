@@ -8,6 +8,7 @@ the Plasma widget. No root needed.
   tsvpn_status.py action ACTION   vpn-connect | vpn-disconnect | ts-up | ts-down | repair |
                                   trust | untrust (the current network)
   tsvpn_status.py network         current network and whether it is trusted
+  tsvpn_status.py ip --report     the same as text for the widget: {title, body, ok}
   tsvpn_status.py ip              public IP and location (asks ipinfo.io, falls back to ifconfig.co)
 
 Per-user settings (notifications, auto-connect, trusted networks) are kept in
@@ -482,6 +483,10 @@ if __name__ == "__main__":
         sys.exit(0 if code == 0 else 1)
     if args[:1] == ["network"]:
         print(json.dumps(network_status()))
+        sys.exit(0)
+    if args[:2] == ["ip", "--report"]:
+        title, body = ip_report()
+        print(json.dumps({"title": title, "body": body, "ok": title != "IP lookup failed"}))
         sys.exit(0)
     if args[:1] == ["ip"]:
         info = public_ip()

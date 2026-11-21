@@ -228,8 +228,14 @@ Both refresh every 5 seconds and have the same buttons:
 - **Connect/Disconnect VPN:** `expressvpnctl connect` / `disconnect`
 - **Tailscale on/off:** `tailscale up` / `down`
 - **Repair:** restarts the two helper services. It asks for your password.
+- **Show my IP and location:** in the tray menu, **My IP** in the window, the globe in the widget (see below).
+- **Trust this network:** a switch in the window, the shield in the widget.
 
-The tray menu and window also have **Show my IP and location** (**My IP** in the window): a
+The widget also has a button to open the status window. While a button's action runs,
+its label says so ("Connecting…") and a spinner shows; clicking again meanwhile does
+nothing, so one click is all it takes.
+
+**Show my IP and location** is a
 quick check of the IP and location websites see, and whether that's ExpressVPN or your
 real connection. It's the only check that contacts an outside service (ipinfo.io, or
 ifconfig.co if that fails), and only when you click it.
