@@ -73,17 +73,22 @@ $ tsvpn
 | Command | What it does |
 |---|---|
 | `tsvpn` or `tsvpn status` | Show status. Add `--json` for machine-readable output, or `--host NAME` to check another device. |
+| `tsvpn ip [--json]` | Show your public IP and location, and whether it's the VPN's. Asks ipinfo.io (ifconfig.co if that fails). |
 | `tsvpn watch [--interval N]` | Live status in the terminal, refreshed every N seconds (default 5). |
 | `tsvpn check` | Run the full local check (`check.sh`). |
 | `tsvpn vpn on` / `off` | Connect or disconnect ExpressVPN. |
 | `tsvpn tailscale on` / `off` | Turn Tailscale on or off (`ts` works too). |
 | `tsvpn repair` | Restart the helper services. Asks for your password. |
+| `tsvpn trust` / `untrust [NAME]` | Trust the current network, or stop trusting it (or the one called NAME). `tsvpn trust list` lists them. |
+| `tsvpn autoconnect on` / `off` | Whether the tray app connects ExpressVPN on untrusted networks (default on). |
+| `tsvpn notify on` / `off` | Turn the tray app's pop-ups on or off (default on). |
+| `tsvpn settings` | Show the current network, trusted networks and the two switches above. |
 | `tsvpn tray` | Start the tray app. |
 | `tsvpn window` | Open the status window. Starts the tray app if it isn't running. |
 | `tsvpn widget` | Open the Plasma widget in its own window. |
 | `tsvpn setup` / `uninstall [parts]` | Apply or undo the system setup (runs the scripts with sudo). |
 | `tsvpn install` / `remove` | Install or remove the `tsvpn` command, tray app and widget. |
-| `tsvpn demo ok\|warn\|bad` | Show made-up status, for screenshots and testing. |
+| `tsvpn demo ok\|warn\|bad\|trusted` | Show made-up status, for screenshots and testing. |
 | `tsvpn help` | List all commands. |
 
 **Exit codes**, for scripts: `0` green, `1` yellow, `2` red, `3` usage error. For
@@ -122,14 +127,14 @@ needs a desktop with a system tray, and the widget needs Plasma 6.
 
 ## Screenshots
 
-Shown with made-up demo data (`python3 app/tsvpn_status.py --demo ok|warn|bad`).
+Shown with made-up demo data (`python3 app/tsvpn_status.py --demo ok|warn|bad|trusted`).
 
 **Status window:** green when everything checks out, yellow when the Tailscale side has
 a problem, red when there's a risk of leakage.
 
-| All good | Watched device not answering | VPN off (leak risk) |
-|---|---|---|
-| ![Status window, green](docs/screenshots/window-green.png) | ![Status window, yellow](docs/screenshots/window-yellow.png) | ![Status window, red](docs/screenshots/window-red.png) |
+| All good | Watched device not answering | VPN off (leak risk) | Trusted network, VPN off |
+|---|---|---|---|
+| ![Status window, green](docs/screenshots/window-green.png) | ![Status window, yellow](docs/screenshots/window-yellow.png) | ![Status window, red](docs/screenshots/window-red.png) | ![Status window, trusted network](docs/screenshots/window-trusted.png) |
 
 **Plasma widget:**
 
@@ -179,14 +184,40 @@ sh ~/tailscale-over-expressvpn/check.sh
 |---|---|---|
 | Green ✓ | Everything checks out | VPN on, web traffic through it, watched device answering, helpers running |
 | Yellow ! | Your traffic is protected, but something on the Tailscale side isn't working | Tailscale stopped, watched device not answering, a helper service down, name lookup failing, VPN reconnecting while Network Lock blocks traffic |
-| Red ✗ | Risk of leakage: web traffic is not going through the VPN | ExpressVPN off or disconnected, or it says it's connected but traffic goes out another way |
+| Red ✗ | Risk of leakage: web traffic is not going through the VPN on an untrusted network | ExpressVPN off or disconnected, or it says it's connected but traffic goes out another way |
 
 Red is decided by one check: whether internet traffic from this machine is routed into
-ExpressVPN's tunnel (`tun0`). The icons are in `app/icons/`.
+ExpressVPN's tunnel (`tun0`). On a [trusted network](#trusted-networks) it is never red: the VPN being off
+there is expected, and the summary reads "Trusted network". The icons are in `app/icons/`.
 
 Click the shield for the menu, or open **Tailscale VPN Status** from the app launcher for the full window. It
-starts at login and sends a notification when the VPN connects or drops, or
-the watched device stops or starts answering.
+starts at login and sends a notification when the VPN connects or drops, you join a
+network, or the watched device stops or starts answering. Switch these off with
+**Notifications** in the menu or window (or `tsvpn notify off`); a failed button action
+still shows a pop-up.
+
+### Trusted networks
+
+ExpressVPN no longer connects by itself at startup. Instead, when you join a Wi-Fi or
+wired network you haven't trusted, the tray app connects ExpressVPN. On a trusted
+network (your home Wi-Fi, say) it leaves the VPN off and the shield stays green.
+
+- **Trust a network:** join it, then tick **Trust this network** in the tray menu or the
+  window, click the shield button in the widget, or run `tsvpn trust`.
+- **Turn auto-connect off:** untick **Connect VPN on untrusted networks** (or
+  `tsvpn autoconnect off`). The shield then stays red on untrusted networks until you
+  connect yourself.
+- If you disconnect the VPN by hand on an untrusted network, the app leaves it off until you
+  join a different network.
+- You can still connect the VPN on a trusted network; nothing turns it off there.
+
+A network is recognised by its router: the MAC address of the default gateway, not the
+Wi-Fi name. Renaming your Wi-Fi keeps it trusted, and a hotspot that copies the name isn't
+trusted, because its router is a different device. Replacing your router means trusting the
+network again. If the router's MAC can't be found, the network can't be trusted and shows as
+"router not identified". If more than one network is active (Wi-Fi and Ethernet), all of
+them must be trusted. `tsvpn trust list` shows each trusted network with its router MAC. The list and the two switches
+are kept per user in `~/.config/tsvpn/settings.json`, not in this folder.
 
 **Widget:** right-click the desktop or panel, then **Add Widgets**, and search for
 **Tailscale VPN Status**. On the desktop it shows the full status; on a panel it shows
@@ -197,6 +228,11 @@ Both refresh every 5 seconds and have the same buttons:
 - **Connect/Disconnect VPN:** `expressvpnctl connect` / `disconnect`
 - **Tailscale on/off:** `tailscale up` / `down`
 - **Repair:** restarts the two helper services. It asks for your password.
+
+The tray menu and window also have **Show my IP and location** (**My IP** in the window): a
+quick check of the IP and location websites see, and whether that's ExpressVPN or your
+real connection. It's the only check that contacts an outside service (ipinfo.io, or
+ifconfig.co if that fails), and only when you click it.
 
 The app watches one device: `TSVPN_HOST` in `config.env` (copy `config.example.env` to
 start). If it's empty, the first Tailscale device found is used. Your other devices work
@@ -220,7 +256,8 @@ web  ─────────────────────────
 
 ## Your daily routine
 
-Nothing. Start the machine: ExpressVPN connects, Tailscale comes up inside it, and every
+Nothing. Log in: on an untrusted network the tray app connects ExpressVPN and Tailscale
+runs inside it; on a trusted network the VPN stays off. Either way every
 device on your tailnet is reachable by its Tailscale name or IP. The only manual step is a hotel or café login
 page: log in, let ExpressVPN connect, then browse.
 
@@ -230,8 +267,8 @@ page: log in, let ExpressVPN connect, then browse.
 
 | Setting | Before | Now | Why |
 |---|---|---|---|
-| `autoconnect` | false | **true** | Connects at startup. |
-| `background` | (unknown) | **enabled** | Needed for auto-connect without the app window open. |
+| `autoconnect` | false | false | Left off. The tray app connects on untrusted networks instead (see [Trusted networks](#trusted-networks)). Earlier versions of `setup.sh` set it to true. |
+| `background` | (unknown) | **enabled** | Lets `expressvpnctl` connect without the ExpressVPN app window open. |
 | `allowlan` | true | **false** | Stops other devices on the local network reaching this machine. |
 | `networklock` | false ("enabled when connected") | **false** ("enabled when connected") | Unchanged in the end. Blocks traffic if the VPN drops, but you can still disconnect on purpose. |
 
@@ -281,7 +318,7 @@ at all whenever the VPN is off.
 
 ## Turning things on and off
 
-For now (back on at the next boot):
+For now (the tray app connects the VPN again next time you join an untrusted network):
 
 ```bash
 tailscale down
@@ -296,10 +333,10 @@ expressvpnctl connect
 tailscale up
 ```
 
-For good (no longer start at boot):
+For good (no longer start by themselves):
 
 ```bash
-expressvpnctl set autoconnect false
+tsvpn autoconnect off
 ```
 ```bash
 sudo systemctl disable --now tailscaled
@@ -363,8 +400,14 @@ Get them with `tailscale status` and `tailscale ip <device>`.
 ## Remaining risks
 
 - **Captive portals:** traffic is unprotected while you log in, before ExpressVPN connects.
-- **Boot gap:** with Network Lock on "enabled when connected", there are a few seconds at
-  boot before ExpressVPN connects.
+- **Login gap:** the VPN is connected by the tray app, so until you log in and the tray
+  starts (plus a few seconds), traffic on an untrusted network is not protected. Network
+  Lock "enabled when connected" doesn't block anything before the first connect. If you
+  need protection from boot, run `expressvpnctl set autoconnect true`; trusted networks
+  then only stop the icon going red, and the VPN still connects there.
+- **Trusted networks** are recognised by the router's MAC address. That's much harder to
+  fake than a Wi-Fi name, but someone who knows your router's MAC could still copy it, so
+  only trust networks with a password you control.
 - **Visible metadata:** the network can see that you use a VPN, how much traffic you
   send, and this machine's MAC address and hostname.
 - **Trust in ExpressVPN:** it sees which websites you visit, but can't read your Tailscale

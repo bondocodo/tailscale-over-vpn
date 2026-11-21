@@ -10,9 +10,11 @@ set -e
 USER_NAME="${SUDO_USER:-}"
 as_user() { if [ -n "$USER_NAME" ]; then sudo -u "$USER_NAME" "$@"; else "$@"; fi; }
 
-echo "== 1/6 ExpressVPN: connect at startup, block LAN access, Network Lock 'when connected'"
+echo "== 1/6 ExpressVPN: background mode, no connect at startup, block LAN access, Network Lock 'when connected'"
+# autoconnect stays off: the tray app connects the VPN when you join a network
+# you haven't marked as trusted (tsvpn trust), and leaves it off on trusted ones.
 as_user expressvpnctl background enable
-as_user expressvpnctl set autoconnect true
+as_user expressvpnctl set autoconnect false
 as_user expressvpnctl set allowlan false
 # 'false' = "enabled when connected" (blocks traffic if the VPN drops, but lets
 # you disconnect on purpose). 'true' = "always enabled" (no internet without VPN).

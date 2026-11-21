@@ -6,14 +6,24 @@ Usage: tsvpn [command] [options]
 Status
   status [--json] [--host NAME]   Show status (default command). Exit code:
                                   0 green, 1 yellow, 2 red.
+  ip [--json]                     Public IP and location (asks ipinfo.io; only command
+                                  that contacts an outside service).
   watch [--interval N]            Live status, refreshed every N seconds (default 5).
   check                           Run the full local check (check.sh).
-  demo [ok|warn|bad]              Show made-up status (for screenshots/testing).
+  demo [ok|warn|bad|trusted]      Show made-up status (for screenshots/testing).
 
 Control
   vpn on|off                      Connect or disconnect ExpressVPN.
   tailscale on|off                Turn Tailscale on or off (alias: ts).
   repair                          Restart the helper services (asks for your password).
+
+Settings (shared with the tray app and widget)
+  trust                           Trust the current network: VPN stays off, no red icon.
+  trust list                      List trusted networks.
+  untrust [NAME]                  Stop trusting NAME (default: the current network).
+  autoconnect on|off              Tray app connects the VPN on untrusted networks (default on).
+  notify on|off                   Tray app status pop-ups (default on).
+  settings                        Show these settings.
 
 Desktop
   tray                            Start the tray app.
@@ -88,8 +98,8 @@ def cmd_status(args):
 
 def cmd_demo(args):
     level = args[0] if args else "ok"
-    if level not in EXIT:
-        die("demo level must be ok, warn or bad")
+    if level not in list(EXIT) + ["trusted"]:
+        die("demo level must be ok, warn, bad or trusted")
     s = backend.demo(level)
     print(json.dumps(s, indent=2) if "--json" in args else render(s))
     return EXIT[s["level"]]
@@ -128,6 +138,50 @@ def on_off(args, on, off, what):
     return action(on if args[0] == "on" else off)
 
 
+def cmd_trust(args):
+    if args[:1] == ["list"]:
+        trusted = backend.load_settings()["trusted"]
+        cur = set(backend.network_status()["ids"])
+        for t in trusted:
+            print("%s %-24s router %s" % ("*" if t.get("mac") in cur else " ", t.get("name", "?"),
+                                          t.get("mac") or "unknown (join it once to update)"))
+        if not trusted:
+            print("No trusted networks. Join one and run: tsvpn trust")
+        return 0
+    if args:
+        die("usage: tsvpn trust [list]")
+    return report(*backend.trust_current(True))
+
+
+def cmd_untrust(args):
+    return report(*(backend.untrust_name(" ".join(args)) if args else backend.trust_current(False)))
+
+
+def report(code, out):
+    if code != 0:
+        die(out, 1)
+    print(out)
+    return 0
+
+
+def cmd_setting(key, args, what):
+    if not args or args[0] not in ("on", "off"):
+        die("usage: tsvpn %s on|off" % what)
+    backend.set_setting(key, args[0] == "on")
+    print("%s %s" % (what, args[0]))
+    return 0
+
+
+def cmd_settings():
+    st, n = backend.load_settings(), backend.network_status()
+    print("Network        %s (%s)" % (n["name"], "trusted" if n["trusted"] else "untrusted"))
+    print("Auto-connect   %s" % ("on" if st["autoconnect"] else "off"))
+    print("Notifications  %s" % ("on" if st["notifications"] else "off"))
+    print("Trusted        %s" % (", ".join(t.get("name", "?") for t in st["trusted"]) or "none"))
+    print("File           %s" % backend.SETTINGS_FILE)
+    return 0
+
+
 def run(cmd):
     try:
         return subprocess.call(cmd)
@@ -151,6 +205,15 @@ def main(argv):
         return 0
     if cmd == "status":
         return cmd_status(args)
+    if cmd == "ip":
+        if "--json" in args:
+            info = backend.public_ip()
+            print(json.dumps(info, indent=2))
+            return 1 if "error" in info else 0
+        title, body = backend.ip_report()
+        print(paint(title, "bad" if title == "IP lookup failed" else "ok", bold=True))
+        print("\n".join("  " + line for line in body.splitlines()))
+        return 1 if title == "IP lookup failed" else 0
     if cmd == "watch":
         return cmd_watch(args)
     if cmd == "demo":
@@ -163,6 +226,16 @@ def main(argv):
         return on_off(args, "ts-up", "ts-down", "tailscale")
     if cmd == "repair":
         return action("repair")
+    if cmd == "trust":
+        return cmd_trust(args)
+    if cmd == "untrust":
+        return cmd_untrust(args)
+    if cmd == "autoconnect":
+        return cmd_setting("autoconnect", args, "autoconnect")
+    if cmd == "notify":
+        return cmd_setting("notifications", args, "notify")
+    if cmd == "settings":
+        return cmd_settings()
     if cmd == "tray":
         return tray()
     if cmd == "window":

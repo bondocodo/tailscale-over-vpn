@@ -8,12 +8,23 @@ HOST="${1:-${TSVPN_HOST:-}}"
 ok()   { printf '  [ OK ] %s\n' "$1"; }
 bad()  { printf '  [FAIL] %s\n' "$1"; }
 
+# Trusted network (tsvpn trust): VPN off there is expected, not a failure.
+NET=$(python3 -I "$DIR/app/tsvpn_status.py" network 2>/dev/null)
+NET_NAME=$(printf '%s' "$NET" | python3 -Ic 'import json,sys; print(json.load(sys.stdin)["name"])' 2>/dev/null)
+printf '%s' "$NET" | grep -q '"trusted": true' && TRUSTED=1 || TRUSTED=
+
+echo "Network"
+if [ -n "$TRUSTED" ]; then ok "on trusted network ${NET_NAME:-?} (VPN optional here)"
+else printf '  [INFO] %s\n' "on untrusted network ${NET_NAME:-?}"; fi
+
 echo "ExpressVPN"
 expressvpnctl status 2>/dev/null | grep -E 'Connected|Network Lock' | sed 's/^/         /'
-[ "$(expressvpnctl get connectionstate 2>/dev/null)" = Connected ] && ok "VPN connected" || bad "VPN not connected"
-ip route get 1.1.1.1 2>/dev/null | grep -q 'dev tun0' \
-  && ok "internet traffic goes through the VPN (tun0)" \
-  || bad "internet traffic is NOT going through the VPN"
+if [ "$(expressvpnctl get connectionstate 2>/dev/null)" = Connected ]; then ok "VPN connected"
+elif [ -n "$TRUSTED" ]; then ok "VPN off (trusted network)"
+else bad "VPN not connected"; fi
+if ip route get 1.1.1.1 2>/dev/null | grep -q 'dev tun0'; then ok "internet traffic goes through the VPN (tun0)"
+elif [ -n "$TRUSTED" ]; then ok "internet traffic goes out directly (trusted network)"
+else bad "internet traffic is NOT going through the VPN"; fi
 
 echo "Services"
 for s in tailscaled tailscale-over-vpn tailscale-vpn-guard; do

@@ -29,27 +29,12 @@ PlasmoidItem {
     Plasmoid.icon: iconPath
     Plasmoid.title: "Tailscale VPN Status"
     toolTipMainText: st ? st.summary : "Checking…"
-    toolTipSubText: st && st.problems.length ? st.problems.join("\n") : (st ? "ExpressVPN " + st.vpn.region + " · " + st.host.name + " " + Math.round(st.host.rtt_ms || 0) + " ms" : "")
+    toolTipSubText: st && st.problems.length ? st.problems.join("\n") : (st ? (st.vpn.connected ? "ExpressVPN " + st.vpn.region : "Trusted network " + st.network.name) + " · " + st.host.name + " " + Math.round(st.host.rtt_ms || 0) + " ms" : "")
 
     preferredRepresentation: Plasmoid.formFactor === PlasmaCore.Types.Planar ? fullRepresentation : compactRepresentation
 
-    function rows() {
-        if (!st) return []
-        var v = st.vpn, t = st.tailscale, h = st.host, r = []
-        r.push([v.connected ? "ok" : (st.level === "bad" ? "bad" : "warn"), "ExpressVPN", v.connected ? "Connected · " + v.region : v.state])
-        r.push([v.networklock ? "ok" : "off", "Network Lock", v.networklock || "unknown"])
-        r.push([st.web_protected ? "ok" : "bad", "Web traffic", st.web_protected ? "through VPN" : "visible to this network"])
-        r.push([t.state === "Running" ? "ok" : "warn", "Tailscale", t.state])
-        if (h.reachable)
-            r.push(["ok", h.name, Math.round(h.rtt_ms || 0) + " ms · " + (h.path || "connected")])
-        else
-            r.push(["warn", h.name, h.found ? (h.online ? "not answering" : "offline") : "not found"])
-        r.push([h.dns ? "ok" : "warn", "Name lookup", h.dns ? "working" : "not working"])
-        var svcOk = st.routing_rule
-        for (var k in st.services) if (st.services[k] !== "active") svcOk = false
-        r.push([svcOk ? "ok" : "warn", "Helpers", svcOk ? "running" : "needs repair"])
-        return r
-    }
+    // Rows come from tsvpn_status.py, so the widget, tray and CLI always agree
+    function rows() { return st && st.rows ? st.rows : [] }
 
     function refresh() { exec.connectSource(statusCmd) }
     function act(name) {
@@ -151,6 +136,16 @@ PlasmoidItem {
                 onClicked: root.act(root.st && root.st.tailscale.state === "Running" ? "ts-down" : "ts-up")
             }
             Item { Layout.fillWidth: true }
+            PlasmaComponents3.ToolButton {
+                readonly property bool trusted: !!(root.st && root.st.network.trusted)
+                visible: !!(root.st && root.st.network.connected)
+                icon.name: trusted ? "security-medium" : "security-high"
+                checkable: true
+                checked: trusted
+                PlasmaComponents3.ToolTip.text: trusted ? "Trusted network: click to stop trusting it" : "Trust this network (VPN may stay off here)"
+                PlasmaComponents3.ToolTip.visible: hovered
+                onClicked: root.act(trusted ? "untrust" : "trust")
+            }
             PlasmaComponents3.ToolButton {
                 icon.name: "tools-wizard"
                 PlasmaComponents3.ToolTip.text: "Repair helper services (asks for your password)"

@@ -4,8 +4,14 @@ the Plasma widget. No root needed.
 
   tsvpn_status.py                 print status as JSON
   tsvpn_status.py --host NAME     check a different Tailscale device
-  tsvpn_status.py --demo LEVEL    made-up status (ok | warn | bad) for screenshots
-  tsvpn_status.py action ACTION   vpn-connect | vpn-disconnect | ts-up | ts-down | repair
+  tsvpn_status.py --demo LEVEL    made-up status (ok | warn | bad | trusted) for screenshots
+  tsvpn_status.py action ACTION   vpn-connect | vpn-disconnect | ts-up | ts-down | repair |
+                                  trust | untrust (the current network)
+  tsvpn_status.py network         current network and whether it is trusted
+  tsvpn_status.py ip              public IP and location (asks ipinfo.io, falls back to ifconfig.co)
+
+Per-user settings (notifications, auto-connect, trusted networks) are kept in
+~/.config/tsvpn/settings.json, outside this folder.
 """
 import json
 import os
@@ -13,6 +19,7 @@ import re
 import subprocess
 import sys
 import time
+import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DOCS = os.path.join(ROOT, "README.md")
@@ -37,6 +44,44 @@ def load_config():
 # Empty host = watch the first Tailscale device found.
 DEFAULT_HOST = load_config().get("TSVPN_HOST", "")
 SERVICES = ["tailscaled", "tailscale-over-vpn", "tailscale-vpn-guard"]
+SETTINGS_FILE = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
+                             "tsvpn", "settings.json")
+DEFAULT_SETTINGS = {
+    "notifications": True,   # tray pop-ups when something changes
+    "autoconnect": True,     # tray connects ExpressVPN on untrusted networks
+    "trusted": [],           # [{"mac": router (gateway) MAC address, "name": last seen network name}]
+}
+# NetworkManager connection types that are a real local network
+NETWORK_TYPES = ("802-11-wireless", "802-3-ethernet")
+
+
+def load_settings():
+    st = dict(DEFAULT_SETTINGS, trusted=[])
+    try:
+        with open(SETTINGS_FILE) as f:
+            d = json.load(f)
+        if isinstance(d, dict):
+            st.update({k: d[k] for k in DEFAULT_SETTINGS if k in d})
+    except (OSError, ValueError):
+        pass
+    if not isinstance(st["trusted"], list):
+        st["trusted"] = []
+    return st
+
+
+def save_settings(st):
+    os.makedirs(os.path.dirname(SETTINGS_FILE), exist_ok=True)
+    tmp = SETTINGS_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(st, f, indent=2)
+    os.replace(tmp, SETTINGS_FILE)
+
+
+def set_setting(key, value):
+    st = load_settings()
+    st[key] = value
+    save_settings(st)
+    return st
 
 
 def run(cmd, timeout=4):
@@ -51,6 +96,120 @@ def route_dev(ip):
     _, out = run(["ip", "route", "get", ip], timeout=2)
     m = re.search(r"\bdev (\S+)", out)
     return m.group(1) if m else None
+
+
+def gateway_mac(device):
+    """MAC address of the router (default gateway) on DEVICE, or "" if unknown.
+    This identifies the network: it stays the same when the Wi-Fi is renamed,
+    and a hotspot that copies the name has its own."""
+    _, gw = run(["nmcli", "-g", "IP4.GATEWAY,IP6.GATEWAY", "device", "show", device], timeout=3)
+    gws = [g.strip() for g in gw.splitlines() if g.strip()]
+    for g in gws:
+        for attempt in (0, 1):
+            _, out = run(["ip", "neigh", "show", g, "dev", device], timeout=2)
+            m = re.search(r"lladdr ((?:[0-9a-f]{2}:){5}[0-9a-f]{2})", out, re.I)
+            if m and "FAILED" not in out:
+                return m.group(1).lower()
+            if attempt == 0:   # not in the neighbour table yet: say hello once
+                run(["ping", "-c", "1", "-W", "1", "-I", device, g], timeout=3)
+    return ""
+
+
+def active_networks():
+    """Active Wi-Fi/Ethernet connections: [{uuid, name, type, device, mac}],
+    where mac is the router's MAC address ("" if it can't be found)."""
+    _, out = run(["nmcli", "-t", "-f", "UUID,TYPE,DEVICE,NAME", "connection", "show", "--active"])
+    nets = []
+    for line in out.splitlines():
+        parts = re.split(r"(?<!\\):", line, maxsplit=3)
+        if len(parts) == 4 and parts[1] in NETWORK_TYPES:
+            nets.append({"uuid": parts[0], "type": parts[1], "device": parts[2],
+                         "name": parts[3].replace("\\:", ":"), "mac": gateway_mac(parts[2])})
+    return nets
+
+
+def trusted_entries(settings):
+    return [t for t in settings["trusted"] if isinstance(t, dict) and (t.get("mac") or t.get("uuid"))]
+
+
+def refresh_trusted(settings, nets):
+    """Keep the trusted list current: give entries from older versions (matched
+    by NetworkManager UUID) the router MAC, and update names that changed.
+    Saves only when something changed."""
+    changed = False
+    for t in trusted_entries(settings):
+        for n in nets:
+            if not n["mac"]:
+                continue
+            if not t.get("mac") and t.get("uuid") == n["uuid"]:
+                t["mac"] = n["mac"]
+                t.pop("uuid", None)
+                changed = True
+            if t.get("mac") == n["mac"] and t.get("name") != n["name"]:
+                t["name"] = n["name"]
+                changed = True
+    if changed:
+        try:
+            save_settings(settings)
+        except OSError:
+            pass
+
+
+def network_status(settings=None):
+    """The current local network and whether it is trusted. A network is
+    recognised by its router's MAC address, not its name. It counts as trusted
+    only if every active Wi-Fi/Ethernet connection is on the list."""
+    settings = settings or load_settings()
+    nets = active_networks()
+    refresh_trusted(settings, nets)
+    trusted = {t["mac"] for t in trusted_entries(settings) if t.get("mac")}
+    return {
+        "name": " + ".join(n["name"] for n in nets) or "none",
+        "ids": [n["mac"] or n["uuid"] for n in nets],
+        "connected": bool(nets),
+        "identified": bool(nets) and all(n["mac"] for n in nets),
+        "trusted": bool(nets) and all(n["mac"] and n["mac"] in trusted for n in nets),
+    }
+
+
+def trust_current(on=True):
+    """Add (or remove) the current network(s) to the trusted list."""
+    st = load_settings()
+    nets = active_networks()
+    if not nets:
+        return 1, "not connected to a Wi-Fi or Ethernet network"
+    if on and not all(n["mac"] for n in nets):
+        return 1, "can't identify this network: its router's MAC address wasn't found"
+    macs = {n["mac"] for n in nets if n["mac"]}
+    uuids = {n["uuid"] for n in nets}
+    st["trusted"] = [t for t in trusted_entries(st) if t.get("mac") not in macs and t.get("uuid") not in uuids]
+    if on:
+        st["trusted"] += [{"mac": n["mac"], "name": n["name"]} for n in nets]
+    save_settings(st)
+    names = ", ".join(n["name"] for n in nets)
+    return 0, ("Trusted: " if on else "No longer trusted: ") + names
+
+
+def untrust_name(name):
+    """Remove a trusted network by its name or router MAC."""
+    st = load_settings()
+    keep = [t for t in trusted_entries(st) if name.lower() not in (str(t.get("name")).lower(),
+                                                                  str(t.get("mac")), str(t.get("uuid")))]
+    if len(keep) == len(st["trusted"]):
+        return 1, "no trusted network called " + name
+    st["trusted"] = keep
+    save_settings(st)
+    return 0, "No longer trusted: " + name
+
+
+def should_autoconnect(s, settings=None):
+    """True when the VPN ought to be connected but isn't: auto-connect is on,
+    the machine is on a network, and that network is not trusted."""
+    settings = settings or load_settings()
+    n, v = s["network"], s["vpn"]
+    busy = v["state"] in ("Connecting", "Reconnecting", "Interrupted", "DisconnectingToReconnect")
+    return bool(settings["autoconnect"] and v["installed"] and n["connected"] and not n["trusted"]
+                and not v["connected"] and not busy)
 
 
 def vpn_status():
@@ -111,6 +270,7 @@ def ping(ip):
 def collect(host=DEFAULT_HOST):
     s = {"time": int(time.time()), "docs": DOCS}
     s["vpn"] = vpn_status()
+    s["network"] = network_status()
     s["web_route"] = route_dev("1.1.1.1") or "none"
     s["web_protected"] = s["web_route"] == "tun0"
     s["tailscale"], s["host"] = tailscale_status(host)
@@ -134,16 +294,24 @@ def evaluate(s, host=""):
     #   bad  (red)    risk of leakage: web traffic is not going through the VPN
     #   warn (yellow) no leak, but something is not working (Tailscale, host, helpers)
     #   ok   (green)  everything checks out
+    # On a trusted network, web traffic outside the VPN is expected, so it is
+    # never red there; a VPN that says connected but leaks is still yellow.
     problems = []
     v, t = s["vpn"], s["tailscale"]
+    n = s.setdefault("network", {"name": "unknown", "ids": [], "connected": False,
+                                     "identified": False, "trusted": False})
+    trusted = n["trusted"]
     leak = not s["web_protected"]
     transitional = v["state"] in ("Interrupted", "Reconnecting", "Connecting", "DisconnectingToReconnect")
     if v["connected"] and leak:
         problems.append("VPN says connected but web traffic is not going through it")
     elif transitional:
-        problems.append("VPN is " + v["state"].lower() + (
-            ": web traffic may be exposed" if leak else "; internet is blocked until it reconnects"))
-    elif not v["connected"]:
+        if not leak:
+            note = "; internet is blocked until it reconnects"
+        else:
+            note = "" if trusted else ": web traffic may be exposed"
+        problems.append("VPN is " + v["state"].lower() + note)
+    elif not v["connected"] and not trusted:
         problems.append("VPN is off: web traffic is visible to this network")
     if t["state"] != "Running":
         problems.append("Tailscale is " + t["state"].lower())
@@ -160,15 +328,17 @@ def evaluate(s, host=""):
             problems.append(name + " service is " + st)
     if not s["routing_rule"]:
         problems.append("Tailscale routing rule is missing")
-    level = "bad" if leak else ("warn" if problems else "ok")
+    level = "bad" if leak and not trusted else ("warn" if problems else "ok")
     s["level"] = level
     s["problems"] = problems
 
+    lead = "Trusted network" if trusted and not v["connected"] else "Protected"
     if level == "ok":
-        s["summary"] = "Protected · " + h["name"] + " reachable"
+        s["summary"] = lead + " · " + h["name"] + " reachable"
     else:
         first = problems[0][0].upper() + problems[0][1:]
-        s["summary"] = ("Protected · " + problems[0]) if (level == "warn" and v["connected"]) else first
+        s["summary"] = (lead + " · " + problems[0]) if (level == "warn" and (v["connected"] or trusted)) else first
+    s["rows"] = rows(s)
     return s
 
 
@@ -184,8 +354,14 @@ def demo(level="ok"):
                  "os": "windows", "route_dev": "tailscale0", "reachable": True, "rtt_ms": 42.0, "dns": True},
         "services": {name: "active" for name in SERVICES},
         "routing_rule": True,
+        "network": {"name": "Cafe Wi-Fi", "ids": ["demo"], "connected": True,
+                    "identified": True, "trusted": False},
     }
-    if level == "warn":
+    if level == "trusted":
+        s["vpn"].update(state="Disconnected", connected=False, region="")
+        s["web_route"], s["web_protected"] = "wlan0", False
+        s["network"].update(name="Home Wi-Fi", trusted=True)
+    elif level == "warn":
         s["host"].update(reachable=False, rtt_ms=None)
     elif level == "bad":
         s["vpn"].update(state="Disconnected", connected=False, region="")
@@ -196,16 +372,26 @@ def demo(level="ok"):
 def rows(s):
     """(level, label, value) rows shared by the CLI, tray menu and window."""
     v, t, h = s["vpn"], s["tailscale"], s["host"]
+    n = s.get("network") or {"name": "unknown", "connected": False, "trusted": False}
     rows = []
+    rows.append(("ok" if n["trusted"] else "off", "Network",
+                 (n["name"] + (" · trusted" if n["trusted"] else " · untrusted" if n.get("identified", True)
+                               else " · untrusted (router not identified)")) if n["connected"] else "none"))
     if v["connected"]:
         rows.append(("ok", "ExpressVPN", "Connected · %s" % v["region"]))
     elif s["level"] == "bad":
         rows.append(("bad", "ExpressVPN", v["state"]))
+    elif n["trusted"] and v["state"] in ("Disconnected", "Unknown", "Stopped"):
+        rows.append(("off", "ExpressVPN", "Off (trusted network)"))
     else:
         rows.append(("warn", "ExpressVPN", v["state"]))
     rows.append(("ok" if v["networklock"] else "off", "Network Lock", v["networklock"] or "unknown"))
-    rows.append(("ok" if s["web_protected"] else "bad", "Web traffic",
-                 "through VPN" if s["web_protected"] else "visible to this network (%s)" % s["web_route"]))
+    if s["web_protected"]:
+        rows.append(("ok", "Web traffic", "through VPN"))
+    elif n["trusted"]:
+        rows.append(("ok", "Web traffic", "direct (%s, trusted network)" % s["web_route"]))
+    else:
+        rows.append(("bad", "Web traffic", "visible to this network (%s)" % s["web_route"]))
     rows.append(("ok" if t["state"] == "Running" else "warn", "Tailscale",
                  t["state"] + (" · " + t["self_ip"] if t["self_ip"] and t["state"] == "Running" else "")))
     if h["reachable"]:
@@ -222,6 +408,55 @@ def rows(s):
     return rows
 
 
+# Asked only when you press "Show my IP and location": the one check that
+# contacts an outside service. They see your public (VPN) IP, nothing else.
+IP_SERVICES = [
+    ("ipinfo.io", "https://ipinfo.io/json",
+     lambda d: (d.get("ip"), d.get("city"), d.get("region"), d.get("country"), d.get("org"))),
+    ("ifconfig.co", "https://ifconfig.co/json",
+     lambda d: (d.get("ip"), d.get("city"), d.get("region_name"), d.get("country"), d.get("asn_org"))),
+]
+
+
+def public_ip(timeout=6):
+    """Your public IP as the internet sees it: {ip, city, region, country, org,
+    location, source} or {error}. Through the VPN this is the ExpressVPN server."""
+    errors = []
+    for name, url, parse in IP_SERVICES:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "tsvpn-status", "Accept": "application/json"})
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                ip, city, region, country, org = parse(json.loads(r.read().decode()))
+            if not ip:
+                raise ValueError("no IP in answer")
+            place = ", ".join(x for x in (city, region, country) if x)
+            return {"ip": ip, "city": city or "", "region": region or "", "country": country or "",
+                    "org": org or "", "location": place or "unknown", "source": name}
+        except Exception as e:  # network down, blocked, bad JSON: try the next one
+            errors.append("%s: %s" % (name, e))
+    return {"error": "could not look up your IP (" + "; ".join(errors) + ")"}
+
+
+def ip_report(s=None):
+    """(title, body) text for the IP check, with how the traffic is leaving."""
+    info = public_ip()
+    s = s or collect()
+    if "error" in info:
+        return "IP lookup failed", info["error"]
+    v, n = s["vpn"], s.get("network") or {}
+    if s["web_protected"]:
+        how = "Through ExpressVPN" + (" (%s)" % v["region"] if v["region"] else "")
+    elif n.get("trusted"):
+        how = "Direct, trusted network (%s)" % n.get("name", "")
+    else:
+        how = "NOT through the VPN: this is your real IP"
+    lines = ["IP: " + info["ip"], "Location: " + info["location"]]
+    if info["org"]:
+        lines.append("Provider: " + info["org"])
+    lines += [how, "Looked up with " + info["source"]]
+    return info["ip"] + " · " + info["location"], "\n".join(lines)
+
+
 ACTIONS = {
     "vpn-connect": ["expressvpnctl", "connect"],
     "vpn-disconnect": ["expressvpnctl", "disconnect"],
@@ -232,6 +467,8 @@ ACTIONS = {
 
 
 def do_action(name):
+    if name in ("trust", "untrust"):
+        return trust_current(name == "trust")
     if name not in ACTIONS:
         return 2, "unknown action " + name
     return run(ACTIONS[name], timeout=120)
@@ -243,6 +480,13 @@ if __name__ == "__main__":
         code, out = do_action(args[1])
         print(json.dumps({"action": args[1], "code": code, "output": out}))
         sys.exit(0 if code == 0 else 1)
+    if args[:1] == ["network"]:
+        print(json.dumps(network_status()))
+        sys.exit(0)
+    if args[:1] == ["ip"]:
+        info = public_ip()
+        print(json.dumps(info))
+        sys.exit(1 if "error" in info else 0)
     if args[:1] == ["--demo"]:
         print(json.dumps(demo(args[1] if len(args) > 1 else "ok")))
         sys.exit(0)

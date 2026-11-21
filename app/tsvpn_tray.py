@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tray app for Tailscale inside ExpressVPN: tray icon, status window,
-quick actions and notifications when something changes."""
+quick actions, notifications when something changes (can be switched off),
+trusted networks, and connecting ExpressVPN on untrusted networks."""
 import fcntl
 import os
 import signal
@@ -78,16 +79,54 @@ class StatusWindow(Gtk.Window):
         refresh = Gtk.Button.new_from_icon_name("view-refresh", Gtk.IconSize.BUTTON)
         refresh.set_tooltip_text("Refresh now")
         refresh.connect("clicked", lambda b: self.app.refresh())
-        for b in (self.vpn_btn, self.ts_btn, repair):
+        self.ip_btn = Gtk.Button(label="My IP")
+        self.ip_btn.set_tooltip_text("Show your public IP and location (asks ipinfo.io)")
+        self.ip_btn.connect("clicked", lambda b: self.app.show_ip())
+        for b in (self.vpn_btn, self.ts_btn, repair, self.ip_btn):
             buttons.pack_start(b, False, False, 0)
         buttons.pack_end(refresh, False, False, 0)
         box.pack_start(buttons, False, False, 0)
+
+        # Settings switches; set_switch() changes them without firing the handlers
+        self.switches = {}
+        opts = Gtk.Grid(column_spacing=12, row_spacing=6)
+        for i, (key, label, tip) in enumerate((
+                ("trusted", "Trust this network",
+                 "On a trusted network the VPN stays off and the icon isn't red"),
+                ("autoconnect", "Connect VPN on untrusted networks",
+                 "Connect ExpressVPN when you join a network that isn't trusted"),
+                ("notifications", "Notifications",
+                 "Pop-ups when the VPN, web traffic or the watched device changes"))):
+            name = Gtk.Label(label=label, xalign=0)
+            name.set_tooltip_text(tip)
+            sw = Gtk.Switch(halign=Gtk.Align.END)
+            sw.set_tooltip_text(tip)
+            sw.connect("notify::active", self.on_switch, key)
+            opts.attach(name, 0, i, 1, 1)
+            opts.attach(sw, 1, i, 1, 1)
+            name.set_hexpand(True)
+            self.switches[key] = sw
+        box.pack_start(opts, False, False, 0)
+        self.updating = False
 
         self.updated = Gtk.Label(xalign=0)
         self.updated.get_style_context().add_class("dim-label")
         box.pack_start(self.updated, False, False, 0)
 
+    def on_switch(self, sw, _param, key):
+        if not self.updating:
+            self.app.set_option(key, sw.get_active())
+
+    def set_switches(self, s, settings):
+        self.updating = True
+        self.switches["trusted"].set_active(s["network"]["trusted"])
+        self.switches["trusted"].set_sensitive(s["network"]["connected"])
+        self.switches["autoconnect"].set_active(settings["autoconnect"])
+        self.switches["notifications"].set_active(settings["notifications"])
+        self.updating = False
+
     def update(self, s):
+        self.set_switches(s, self.app.settings)
         self.head_icon.set_from_icon_name(ICONS[s["level"]], Gtk.IconSize.DIALOG)
         self.summary.set_markup("<big><b>%s</b></big>" % esc(s["summary"]))
         for child in self.grid.get_children():
@@ -117,6 +156,10 @@ class TrayApp:
         Notify.init(APP_NAME)
         self.status = None
         self.busy = False
+        self.settings = backend.load_settings()
+        self.updating = False
+        self.net_key = None       # current network(s); a change triggers auto-connect
+        self.auto_pending = False
         self.ind = AppIndicator.Indicator.new_with_path("tsvpn-status", "tsvpn-yellow",
                                                         AppIndicator.IndicatorCategory.SYSTEM_SERVICES,
                                                         ICON_DIR)
@@ -134,7 +177,7 @@ class TrayApp:
         m.append(self.summary_item)
         m.append(Gtk.SeparatorMenuItem())
         self.row_items = []
-        for _ in range(7):
+        for _ in range(8):
             it = Gtk.MenuItem(label="")
             it.set_sensitive(False)
             m.append(it)
@@ -149,6 +192,18 @@ class TrayApp:
         repair = Gtk.MenuItem(label="Repair helper services…")
         repair.connect("activate", lambda i: self.action("repair"))
         m.append(repair)
+        self.ip_item = Gtk.MenuItem(label="Show my IP and location")
+        self.ip_item.connect("activate", lambda i: self.show_ip())
+        m.append(self.ip_item)
+        m.append(Gtk.SeparatorMenuItem())
+        self.checks = {}
+        for key, label in (("trusted", "Trust this network"),
+                           ("autoconnect", "Connect VPN on untrusted networks"),
+                           ("notifications", "Notifications")):
+            it = Gtk.CheckMenuItem(label=label)
+            it.connect("toggled", self.on_check, key)
+            m.append(it)
+            self.checks[key] = it
         m.append(Gtk.SeparatorMenuItem())
         for label, cb in (("Show status window", lambda i: self.show_window()),
                           ("Open documentation", lambda i: self.open_docs()),
@@ -159,6 +214,48 @@ class TrayApp:
         m.show_all()
         self.ind.set_menu(m)
         self.ind.set_secondary_activate_target(self.summary_item)
+
+    def on_check(self, item, key):
+        if not self.updating:
+            self.set_option(key, item.get_active())
+
+    def set_option(self, key, value):
+        """Change a setting from the menu or the window, then re-check."""
+        if key == "trusted":
+            code, out = backend.trust_current(value)
+            if code != 0:
+                self.error("trust", out)
+        else:
+            self.settings = backend.set_setting(key, value)
+        if key in ("trusted", "autoconnect"):
+            self.auto_pending = True   # re-decide whether the VPN should be on
+        self.refresh()
+
+    def sync_options(self, s):
+        self.updating = True
+        self.checks["trusted"].set_active(s["network"]["trusted"])
+        self.checks["trusted"].set_sensitive(s["network"]["connected"])
+        self.checks["trusted"].set_label("Trust this network" + (
+            " (%s)" % s["network"]["name"] if s["network"]["connected"] else ""))
+        self.checks["autoconnect"].set_active(self.settings["autoconnect"])
+        self.checks["notifications"].set_active(self.settings["notifications"])
+        self.updating = False
+        self.window.set_switches(s, self.settings)
+
+    def auto_connect(self, s):
+        """Connect ExpressVPN once each time you join an untrusted network.
+        Disconnecting by hand afterwards is respected until the network changes."""
+        key = tuple(s["network"]["ids"])
+        if key != self.net_key:
+            self.net_key = key
+            self.auto_pending = True
+        if not self.auto_pending:
+            return
+        self.auto_pending = False
+        if backend.should_autoconnect(s, self.settings):
+            self.notify(s["summary"], "Untrusted network (%s): connecting ExpressVPN" % s["network"]["name"],
+                        "warn")
+            self.action("vpn-connect")
 
     def tick(self):
         self.refresh()
@@ -172,19 +269,22 @@ class TrayApp:
         def work():
             try:
                 s = backend.collect()
+                settings = backend.load_settings()   # also picks up changes made with `tsvpn`
             except Exception as e:  # keep the tray alive whatever happens
-                s = None
+                s = settings = None
                 print("status check failed:", e, file=sys.stderr)
-            GLib.idle_add(self.apply, s)
+            GLib.idle_add(self.apply, s, settings)
 
         threading.Thread(target=work, daemon=True).start()
 
-    def apply(self, s):
+    def apply(self, s, settings=None):
         self.busy = False
         if s is None:
             return False
         old = self.status
         self.status = s
+        self.settings = settings or self.settings
+        self.sync_options(s)
         self.ind.set_icon_full(ICONS[s["level"]], s["summary"])
         self.ind.set_title(s["summary"])
         self.summary_item.set_label(s["summary"])
@@ -198,6 +298,7 @@ class TrayApp:
             self.window.update(s)
         if old:
             self.notify_changes(old, s)
+        self.auto_connect(s)
         return False
 
     def notify_changes(self, old, s):
@@ -210,16 +311,57 @@ class TrayApp:
             msgs.append("%s stopped answering" % s["host"]["name"])
         if not old["host"]["reachable"] and s["host"]["reachable"]:
             msgs.append("%s is reachable again" % s["host"]["name"])
-        if old["web_protected"] and not s["web_protected"]:
+        if old["web_protected"] and not s["web_protected"] and not s["network"]["trusted"]:
             msgs.append("Web traffic is no longer going through the VPN")
+        if old["network"]["ids"] != s["network"]["ids"] and s["network"]["connected"]:
+            msgs.append("Joined %s (%s)" % (s["network"]["name"],
+                                            "trusted" if s["network"]["trusted"] else "untrusted"))
         if msgs:
-            n = Notify.Notification.new(s["summary"], "\n".join(msgs),
-                                        os.path.join(ICON_DIR, ICONS[s["level"]] + ".svg"))
-            n.set_urgency(Notify.Urgency.CRITICAL if s["level"] == "bad" else Notify.Urgency.NORMAL)
+            self.notify(s["summary"], "\n".join(msgs), s["level"])
+
+    def notify(self, title, body, level):
+        """Status-change pop-up; skipped when notifications are switched off."""
+        if not self.settings["notifications"]:
+            return
+        n = Notify.Notification.new(title, body, os.path.join(ICON_DIR, ICONS[level] + ".svg"))
+        n.set_urgency(Notify.Urgency.CRITICAL if level == "bad" else Notify.Urgency.NORMAL)
+        try:
+            n.show()
+        except GLib.Error:
+            pass
+
+    def show_ip(self):
+        """Look up the public IP in the background, then show it in a dialog
+        (a dialog, so it works with notifications switched off)."""
+        if self.ip_item.get_label().startswith("Looking"):
+            return
+        self.ip_item.set_label("Looking up IP…")
+        self.ip_item.set_sensitive(False)
+        self.window.ip_btn.set_sensitive(False)
+
+        def work():
             try:
-                n.show()
-            except GLib.Error:
-                pass
+                title, body = backend.ip_report(self.status)
+            except Exception as e:
+                title, body = "IP lookup failed", str(e)
+            GLib.idle_add(self.ip_done, title, body)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def ip_done(self, title, body):
+        self.ip_item.set_label("Show my IP and location")
+        self.ip_item.set_sensitive(True)
+        self.window.ip_btn.set_sensitive(True)
+        failed = title == "IP lookup failed"
+        d = Gtk.MessageDialog(transient_for=self.window if self.window.get_visible() else None,
+                              message_type=Gtk.MessageType.WARNING if failed else Gtk.MessageType.INFO,
+                              buttons=Gtk.ButtonsType.OK, text=title)
+        d.set_title("My IP and location")
+        d.format_secondary_text(body)
+        d.connect("response", lambda dlg, r: dlg.destroy())
+        d.show()
+        d.present()
+        return False
 
     def show_window(self):
         if self.status:
