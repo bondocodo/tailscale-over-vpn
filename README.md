@@ -223,7 +223,7 @@ are kept per user in `~/.config/tsvpn/settings.json`, not in this folder.
 **Tailscale VPN Status**. On the desktop it shows the full status; on a panel it shows
 the shield, and clicking it opens the details.
 
-Both refresh every 5 seconds and have the same buttons:
+Both refresh every 5 seconds (the widget's interval is configurable) and have the same buttons:
 
 - **Connect/Disconnect VPN:** `expressvpnctl connect` / `disconnect`
 - **Tailscale on/off:** `tailscale up` / `down`
@@ -234,6 +234,16 @@ Both refresh every 5 seconds and have the same buttons:
 The widget also has a button to open the status window. While a button's action runs,
 its label says so ("Connecting…") and a spinner shows; clicking again meanwhile does
 nothing, so one click is all it takes.
+
+The widget can be edited two ways:
+- **Edit Mode:** enter Edit Mode (right-click the desktop or panel, **Edit Mode**,
+  or use the panel toolbox) and a small options box pops up next to the widget:
+  drag **Translucency** for a frosted-glass look - the wallpaper behind it is
+  blurred and the tint amount follows the slider; content stays fully readable -
+  and set how often it checks status with **Refresh every**. Changes apply
+  immediately.
+- **Configure dialog:** right-click the widget, **Configure Tailscale VPN Status**,
+  for the same settings (applied when you click OK).
 
 **Show my IP and location** is a
 quick check of the IP and location websites see, and whether that's ExpressVPN or your

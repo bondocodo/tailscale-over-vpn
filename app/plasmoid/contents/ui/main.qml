@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Effects as Effects
 import org.kde.plasma.plasmoid
 import org.kde.plasma.core as PlasmaCore
 import org.kde.plasma.components as PlasmaComponents3
@@ -31,6 +32,10 @@ PlasmoidItem {
     property string ipBody: ""
     property bool ipFailed: false
 
+    // Panel/desktop widget settings from the configure dialog (config.qml)
+    readonly property real translucency: Plasmoid.configuration.translucency / 100
+    readonly property int refreshSeconds: Math.max(2, Plasmoid.configuration.refreshInterval)
+
     // green: all good · yellow: Tailscale side not working · red: risk of leakage
     readonly property string level: st ? st.level : "warn"
     readonly property string iconPath: "@APPDIR@/icons/tsvpn-" + (level === "ok" ? "green" : (level === "bad" ? "red" : "yellow")) + ".svg"
@@ -43,6 +48,13 @@ PlasmoidItem {
 
     Plasmoid.icon: iconPath
     Plasmoid.title: "Tailscale VPN Status"
+    // Below 100 % we draw our own frosted-glass background (blur + tint,
+    // glassBackgroundItem in wide mode); Plasma's container only blurs for
+    // StandardBackground with a "blurred" theme prefix and its
+    // translucentbackground is near-opaque, so the theme cannot give this look
+    Plasmoid.backgroundHints: translucency < 1
+        ? PlasmaCore.Types.NoBackground | PlasmaCore.Types.ConfigurableBackground
+        : PlasmaCore.Types.DefaultBackground | PlasmaCore.Types.ConfigurableBackground
     toolTipMainText: st ? st.summary : "Checking…"
     toolTipSubText: st && st.problems.length ? st.problems.join("\n") : (st ? (st.vpn.connected ? "ExpressVPN " + st.vpn.region : "Trusted network " + st.network.name) + " · " + st.host.name + " " + Math.round(st.host.rtt_ms || 0) + " ms" : "")
 
@@ -145,12 +157,76 @@ PlasmoidItem {
     }
 
     Timer {
-        // every second while an action is waiting for its result, else every 5
-        interval: Object.keys(root.pendingAction).length > 0 ? 1000 : 5000
+        // every second while an action is waiting for its result, else per config
+        interval: Object.keys(root.pendingAction).length > 0 ? 1000 : root.refreshSeconds * 1000
         running: true
         repeat: true
         triggeredOnStart: true
         onTriggered: root.refresh()
+    }
+
+    // True while Plasma's Edit Mode is on. Plasma's own click popup for a widget
+    // only offers fixed buttons (move/resize, Configure, background, Remove),
+    // so this dialog floats next to the widget and edits its look directly
+    readonly property bool editMode: {
+        var c = Plasmoid.containment
+        return !!(c && c.corona && c.corona.editMode)
+    }
+
+    PlasmaCore.Dialog {
+        id: editOptionsDialog
+        visible: root.editMode && !Plasmoid.userConfiguring
+        location: PlasmaCore.Types.Floating
+        visualParent: root
+        hideOnWindowDeactivate: false    // Edit Mode clicks elsewhere must not close it
+        mainItem: ColumnLayout {
+            spacing: Kirigami.Units.smallSpacing
+
+            PlasmaExtras.Heading {
+                level: 5
+                text: "Edit Tailscale VPN Status"
+            }
+
+            RowLayout {
+                spacing: Kirigami.Units.smallSpacing
+                PlasmaComponents3.Label { text: "Translucency" }
+                PlasmaComponents3.Slider {
+                    id: editTranslucency
+                    Layout.preferredWidth: Kirigami.Units.gridUnit * 10
+                    from: 30
+                    to: 100
+                    stepSize: 5
+                    snapMode: PlasmaComponents3.Slider.SnapAlways
+                    // edited live, like the panel's edit-mode options; the
+                    // configure dialog reads the same keys
+                    onValueChanged: Plasmoid.configuration.translucency = value
+                }
+                PlasmaComponents3.Label {
+                    text: editTranslucency.value + " %"
+                    Layout.preferredWidth: Kirigami.Units.gridUnit * 3
+                }
+            }
+
+            RowLayout {
+                spacing: Kirigami.Units.smallSpacing
+                PlasmaComponents3.Label { text: "Refresh every" }
+                PlasmaComponents3.SpinBox {
+                    id: editInterval
+                    from: 2
+                    to: 60
+                    stepSize: 1
+                    editable: true          // no suffix property in Plasma's SpinBox
+                    onValueModified: Plasmoid.configuration.refreshInterval = value
+                }
+                PlasmaComponents3.Label { text: "s" }
+            }
+        }
+        onVisibleChanged: {
+            if (visible) {
+                editTranslucency.value = Plasmoid.configuration.translucency
+                editInterval.value = Plasmoid.configuration.refreshInterval
+            }
+        }
     }
 
     compactRepresentation: MouseArea {
@@ -158,14 +234,84 @@ PlasmoidItem {
         Kirigami.Icon {
             anchors.fill: parent
             source: root.iconName
+            // Translucency from the widget's configure page; a check while
+            // hovered still highlights, just fainter
+            opacity: root.translucency
             active: parent.containsMouse
         }
     }
 
-    fullRepresentation: ColumnLayout {
+    fullRepresentation: Item {
+        id: full
         Layout.minimumWidth: Kirigami.Units.gridUnit * 18
         Layout.preferredWidth: Kirigami.Units.gridUnit * 20
-        spacing: Kirigami.Units.smallSpacing
+        readonly property bool glassy: root.translucency < 1
+        // The wallpaper item Plasma renders behind us; glass blurs it. Null in
+        // standalone windows, where the tint alone is used
+        readonly property var wallpaper: {
+            var c = Plasmoid.containment
+            return (c && c.wallpaperGraphicsObject) ? c.wallpaperGraphicsObject : null
+        }
+        // Our rect in wallpaper coordinates, tracked on moves via ScenePosition
+        readonly property real wallpaperX: full.wallpaper ? full.Kirigami.ScenePosition.x - full.wallpaper.Kirigami.ScenePosition.x : 0
+        readonly property real wallpaperY: full.wallpaper ? full.Kirigami.ScenePosition.y - full.wallpaper.Kirigami.ScenePosition.y : 0
+        readonly property int glassRadius: Math.max(Kirigami.Units.cornerRadius, Kirigami.Units.smallSpacing * 2)
+
+        // Wallpaper behind the widget, so it can be blurred like Plasma's
+        // glass popups; no blur without it (standalone window -> tint only)
+        ShaderEffectSource {
+            id: wallSource
+            sourceItem: full.wallpaper
+            sourceRect: Qt.rect(full.wallpaperX, full.wallpaperY, full.width, full.height)
+            recursive: false
+            live: true
+            smooth: true
+            visible: false
+        }
+
+        Rectangle {
+            id: glassMask
+            anchors.fill: parent
+            visible: false
+            radius: full.glassRadius
+            color: "white"
+        }
+
+        Effects.MultiEffect {
+            anchors.fill: parent
+            z: -2
+            visible: full.glassy && full.wallpaper
+            source: wallSource
+            autoPaddingEnabled: false
+            blurEnabled: true
+            blurMax: 64
+            blur: 1.0
+            saturation: -0.2
+            // Clip the blur to the same outline as the tint. A separate shadow
+            // effect would render an enlarged, rectangular copy of the panel.
+            maskEnabled: true
+            maskSource: glassMask
+            maskThresholdMin: 0.5
+            maskSpreadAtMin: 1.0
+        }
+
+        // Slider-controlled tint over the blur: lower % = more wallpaper
+        // through, like Plasma's panels; content stays readable
+        Rectangle {
+            id: glassTint
+            anchors.fill: parent
+            z: -1
+            visible: full.glassy
+            radius: full.glassRadius
+            color: full.wallpaper
+                ? Qt.alpha(Kirigami.Theme.backgroundColor, 0.05 + 0.6 * root.translucency)
+                : Qt.alpha(Kirigami.Theme.backgroundColor, Math.min(0.9, 0.2 + 0.7 * root.translucency))
+        }
+
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: Kirigami.Units.smallSpacing * 2
+            spacing: Kirigami.Units.smallSpacing
 
         RowLayout {
             Layout.fillWidth: true
@@ -297,6 +443,7 @@ PlasmoidItem {
                 PlasmaComponents3.ToolTip.visible: hovered
                 onClicked: root.refresh(true)
             }
+        }
         }
     }
 }

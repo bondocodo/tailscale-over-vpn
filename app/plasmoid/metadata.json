@@ -5,7 +5,7 @@
         "Description": "Shows whether ExpressVPN is protecting you and whether your Tailscale host is reachable",
         "Icon": "security-high",
         "Category": "System Information",
-        "Version": "1.0",
+        "Version": "1.1",
         "License": "MIT",
         "Authors": [{ "Name": "Local" }]
     },
