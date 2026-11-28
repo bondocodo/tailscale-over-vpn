@@ -24,6 +24,8 @@ Settings (shared with the tray app and widget)
   untrust [NAME]                  Stop trusting NAME (default: the current network).
   autoconnect on|off              Tray app connects the VPN on untrusted networks (default on).
   notify on|off                   Tray app status pop-ups (default on).
+  provider [NAME]                 Show the VPN provider; with NAME switch it
+                                  (auto | expressvpn | protonvpn, writes config.env).
   settings                        Show these settings.
 
 Desktop
@@ -177,10 +179,28 @@ def cmd_setting(key, args, what):
 def cmd_settings():
     st, n = backend.load_settings(), backend.network_status()
     print("Network        %s (%s)" % (n["name"], "trusted" if n["trusted"] else "untrusted"))
+    print("VPN provider   %s (running %s)" % (backend.stored_provider_setting(),
+                                             backend.PROVIDER["name"]))
     print("Auto-connect   %s" % ("on" if st["autoconnect"] else "off"))
     print("Notifications  %s" % ("on" if st["notifications"] else "off"))
     print("Trusted        %s" % (", ".join(t.get("name", "?") for t in st["trusted"]) or "none"))
     print("File           %s" % backend.SETTINGS_FILE)
+    return 0
+
+
+def cmd_provider(args):
+    if not args:
+        print("Setting         %s" % backend.stored_provider_setting())
+        print("Running now     %s" % backend.PROVIDER["name"])
+        print("Choices         auto, %s" % ", ".join(pid for pid, _ in backend.provider_choices()))
+        print("File            %s" % backend.CONFIG_FILE)
+        return 0
+    p = backend.set_provider(args[0])
+    if p is None:
+        die("unknown provider '%s' (choices: auto, %s)"
+            % (args[0], ", ".join(pid for pid, _ in backend.provider_choices())))
+    print("Provider setting: %s (running %s)" % (backend.stored_provider_setting(), p["name"]))
+    print("The tray app follows on its next refresh; the widget and 'tsvpn' on their next run.")
     return 0
 
 
@@ -238,6 +258,8 @@ def main(argv):
         return cmd_setting("notifications", args, "notify")
     if cmd == "settings":
         return cmd_settings()
+    if cmd == "provider":
+        return cmd_provider(args)
     if cmd == "tray":
         return tray()
     if cmd == "window":

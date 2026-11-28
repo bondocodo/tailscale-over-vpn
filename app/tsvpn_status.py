@@ -53,6 +53,52 @@ def load_config():
 CONFIG = load_config()
 DEFAULT_HOST = CONFIG.get("TSVPN_HOST", "")
 PROVIDER = vpn_providers.select(CONFIG.get("TSVPN_PROVIDER", "auto"))
+
+# config.env is the shared settings file next to the code (kept out of git).
+CONFIG_FILE = os.path.join(ROOT, "config.env")
+
+
+def stored_provider_setting():
+    """TSVPN_PROVIDER from config.env as written ('auto' when missing). Unlike
+    load_config(), env vars don't count: this is what the provider menus show."""
+    try:
+        with open(CONFIG_FILE) as f:
+            for line in f:
+                line = line.strip()
+                if line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                if k.strip() == "TSVPN_PROVIDER":
+                    return v.strip().strip("\"'") or "auto"
+    except OSError:
+        pass
+    return "auto"
+
+
+def write_config_value(key, value):
+    """Set KEY=value in config.env, keeping everything else (creates the file
+    with a one-line comment if it doesn't exist)."""
+    lines = []
+    try:
+        with open(CONFIG_FILE) as f:
+            replaced = False
+            for line in f:
+                stripped = line.strip()
+                if not replaced and not stripped.startswith("#") and \
+                        stripped.split("=", 1)[0].strip() == key:
+                    lines.append("%s=%s\n" % (key, value))
+                    replaced = True
+                else:
+                    lines.append(line if line.endswith("\n") else line + "\n")
+            if not replaced:
+                lines.append("%s=%s\n" % (key, value))
+    except OSError:
+        lines = ["# Local settings (ignored by git). See config.example.env.\n",
+                 "%s=%s\n" % (key, value)]
+    tmp = CONFIG_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        f.write("".join(lines))
+    os.replace(tmp, CONFIG_FILE)
 SERVICES = ["tailscaled", "tailscale-over-vpn", "tailscale-vpn-guard"]
 SETTINGS_FILE = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
                              "tsvpn", "settings.json")
@@ -477,6 +523,32 @@ ACTIONS = {
     "ts-down": ["tailscale", "down"],
     "repair": ["pkexec", "systemctl", "restart", "tailscale-over-vpn.service", "tailscale-vpn-guard.service"],
 }
+
+
+def apply_provider(name):
+    """Change the provider this process reads and drives, without touching
+    config.env (the tray uses it to follow switches made elsewhere)."""
+    global PROVIDER
+    PROVIDER = vpn_providers.select(name)
+    ACTIONS["vpn-connect"] = list(PROVIDER["connect"])
+    ACTIONS["vpn-disconnect"] = list(PROVIDER["disconnect"])
+    return PROVIDER
+
+
+def set_provider(name="auto"):
+    """Switch the VPN app: writes TSVPN_PROVIDER to config.env and applies it
+    here (the widget and CLI commands pick the file up on their next run).
+    Returns the resolved provider dict, or None for an unknown name."""
+    name = (name or "auto").strip().lower()
+    if name != "auto" and name not in vpn_providers.PROVIDERS:
+        return None
+    write_config_value("TSVPN_PROVIDER", name)
+    return apply_provider(name)
+
+
+def provider_choices():
+    """Known providers as (id, name), for menus and the CLI."""
+    return [(p["id"], p["name"]) for p in vpn_providers.PROVIDERS.values()]
 
 
 def do_action(name):

@@ -41,6 +41,13 @@ def rows_for(s):
     return backend.rows(s)
 
 
+def provider_choice_state():
+    """Which provider entry the menus tick: the TSVPN_PROVIDER setting when it
+    names a provider, 'auto' otherwise."""
+    stored = backend.stored_provider_setting()
+    return stored if stored in dict(backend.provider_choices()) else "auto"
+
+
 class StatusWindow(Gtk.Window):
     def __init__(self, app):
         super().__init__(title=APP_NAME)
@@ -106,6 +113,21 @@ class StatusWindow(Gtk.Window):
             opts.attach(sw, 1, i, 1, 1)
             name.set_hexpand(True)
             self.switches[key] = sw
+
+        # VPN provider dropdown: switching writes config.env, which the tray,
+        # widget and CLI commands all follow
+        self.provider_store = [("auto", "Auto (first installed)")] + backend.provider_choices()
+        combo_tip = ("Which VPN app tsvpn reads and drives. Switching updates "
+                     "config.env; disconnect a VPN from the previous app first.")
+        self.provider_combo = Gtk.ComboBoxText(halign=Gtk.Align.END)
+        for _pid, label in self.provider_store:
+            self.provider_combo.append_text(label)
+        self.provider_combo.set_tooltip_text(combo_tip)
+        self.provider_combo.connect("changed", self.on_provider_combo)
+        pname = Gtk.Label(label="VPN provider", xalign=0)
+        pname.set_tooltip_text(combo_tip)
+        opts.attach(pname, 0, i + 1, 1, 1)
+        opts.attach(self.provider_combo, 1, i + 1, 1, 1)
         box.pack_start(opts, False, False, 0)
         self.updating = False
 
@@ -117,12 +139,20 @@ class StatusWindow(Gtk.Window):
         if not self.updating:
             self.app.set_option(key, sw.get_active())
 
+    def on_provider_combo(self, combo):
+        if not self.updating:
+            idx = combo.get_active()
+            if 0 <= idx < len(self.provider_store):
+                self.app.switch_provider(self.provider_store[idx][0])
+
     def set_switches(self, s, settings):
         self.updating = True
         self.switches["trusted"].set_active(s["network"]["trusted"])
         self.switches["trusted"].set_sensitive(s["network"]["connected"])
         self.switches["autoconnect"].set_active(settings["autoconnect"])
         self.switches["notifications"].set_active(settings["notifications"])
+        self.provider_combo.set_active(
+            [pid for pid, _ in self.provider_store].index(provider_choice_state()))
         self.updating = False
 
     def update(self, s):
@@ -204,6 +234,23 @@ class TrayApp:
             it.connect("toggled", self.on_check, key)
             m.append(it)
             self.checks[key] = it
+        self.provider_checks = {}
+        provider_menu = Gtk.Menu()
+        for pid, name in backend.provider_choices():
+            it = Gtk.CheckMenuItem(label=name)
+            it.set_draw_as_radio(True)
+            it.connect("toggled", self.on_provider, pid)
+            provider_menu.append(it)
+            self.provider_checks[pid] = it
+        self.auto_provider_check = Gtk.CheckMenuItem(label="Auto (first installed)")
+        self.auto_provider_check.set_draw_as_radio(True)
+        self.auto_provider_check.connect("toggled", self.on_provider, "auto")
+        provider_menu.append(self.auto_provider_check)
+        self.provider_item = Gtk.MenuItem(label="VPN provider")
+        self.provider_item.set_submenu(provider_menu)
+        self.provider_item.set_tooltip_text("Which VPN app tsvpn reads and drives "
+                                            "(TSVPN_PROVIDER in config.env)")
+        m.append(self.provider_item)
         m.append(Gtk.SeparatorMenuItem())
         for label, cb in (("Show status window", lambda i: self.show_window()),
                           ("Open documentation", lambda i: self.open_docs()),
@@ -218,6 +265,34 @@ class TrayApp:
     def on_check(self, item, key):
         if not self.updating:
             self.set_option(key, item.get_active())
+
+    def on_provider(self, item, pid):
+        if not self.updating and item.get_active():
+            self.switch_provider(pid)
+
+    def switch_provider(self, pid):
+        """Switch the VPN app: writes config.env, applies it here, and lets the
+        widget and CLI commands follow on their next run."""
+        p = backend.set_provider(pid)
+        if p is None:
+            self.error("provider", "unknown provider " + pid)
+            return
+        old = self.status or {}
+        leaving = old.get("vpn", {}).get("connected") and old.get("vpn", {}).get("id") != p["id"]
+        body = "Using %s now" % p["name"]
+        if leaving:
+            body += " — disconnect the previous VPN first"
+        if not p["installed"]():
+            body += " (its app is not installed)"
+        self.auto_pending = True    # auto-connect may want the new provider running
+        self.notify("VPN provider switched", body, "ok")
+        self.refresh()
+
+    def sync_provider_menu(self):
+        active = provider_choice_state()
+        for pid, it in self.provider_checks.items():
+            it.set_active(pid == active)
+        self.auto_provider_check.set_active(active not in self.provider_checks)
 
     def set_option(self, key, value):
         """Change a setting from the menu or the window, then re-check."""
@@ -239,6 +314,7 @@ class TrayApp:
             " (%s)" % s["network"]["name"] if s["network"]["connected"] else ""))
         self.checks["autoconnect"].set_active(self.settings["autoconnect"])
         self.checks["notifications"].set_active(self.settings["notifications"])
+        self.sync_provider_menu()
         self.updating = False
         self.window.set_switches(s, self.settings)
 
@@ -268,6 +344,9 @@ class TrayApp:
 
         def work():
             try:
+                stored = backend.stored_provider_setting()
+                if stored in dict(backend.provider_choices()) and stored != backend.PROVIDER["id"]:
+                    backend.apply_provider(stored)   # follow `tsvpn provider` or a hand edit
                 s = backend.collect()
                 settings = backend.load_settings()   # also picks up changes made with `tsvpn`
             except Exception as e:  # keep the tray alive whatever happens

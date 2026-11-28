@@ -89,6 +89,7 @@ $ tsvpn
 | `tsvpn autoconnect on` / `off` | Whether the tray app connects the VPN on untrusted networks (default on). |
 | `tsvpn notify on` / `off` | Turn the tray app's pop-ups on or off (default on). |
 | `tsvpn settings` | Show the current network, trusted networks and the two switches above. |
+| `tsvpn provider [NAME]` | Show the VPN provider; with `auto`, `expressvpn` or `protonvpn`, switch it (writes `config.env`; the tray follows on its next refresh, the widget and other `tsvpn` commands on their next run). |
 | `tsvpn tray` | Start the tray app. |
 | `tsvpn window` | Open the status window. Starts the tray app if it isn't running. |
 | `tsvpn widget` | Open the Plasma widget in its own window. |
@@ -122,6 +123,14 @@ connect commands the buttons use, and which tunnel interface counts as protected
 
 To add another VPN app, add an entry to `PROVIDERS` there — the status app, tray app,
 widget, `check.sh` and the setup scripts pick it up from that one place.
+
+Switch between them any time: **VPN provider** in the tray menu, the dropdown in the
+status window, or `tsvpn provider NAME`. Switching writes `TSVPN_PROVIDER` into
+`config.env` — the tray follows on its next refresh, the widget and `tsvpn` commands on
+their next run. Disconnect a VPN left over from the previous provider first (two tunnels
+routed at once will fight), and if this machine has never had `setup.sh` run for the
+provider you switch to, run it once (`sudo sh setup.sh`) so its settings (Network Lock /
+kill switch) are in place.
 
 ## Requirements
 
@@ -262,6 +271,7 @@ Both refresh every 5 seconds (the widget's interval is configurable) and have th
 - **Repair:** restarts the two helper services. It asks for your password.
 - **Show my IP and location:** in the tray menu, **My IP** in the window, the globe in the widget (see below).
 - **Trust this network:** a switch in the window, the shield in the widget.
+- **VPN provider:** a menu in the tray, a dropdown in the window (see [Supported VPN apps](#supported-vpn-apps)).
 
 The widget also has a button to open the status window. While a button's action runs,
 its label says so ("Connecting…") and a spinner shows; clicking again meanwhile does
