@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Status checker for Tailscale inside ExpressVPN. Shared by the tray app and
-the Plasma widget. No root needed.
+"""Status checker for Tailscale inside a VPN (ExpressVPN, ProtonVPN, ...
+see app/vpn_providers.py). Shared by the tray app and the Plasma widget.
+No root needed.
 
   tsvpn_status.py                 print status as JSON
   tsvpn_status.py --host NAME     check a different Tailscale device
@@ -8,6 +9,8 @@ the Plasma widget. No root needed.
   tsvpn_status.py action ACTION   vpn-connect | vpn-disconnect | ts-up | ts-down | repair |
                                   trust | untrust (the current network)
   tsvpn_status.py network         current network and whether it is trusted
+  tsvpn_status.py vpn             the selected VPN provider's state and raw status output
+  tsvpn_status.py provider        the id of the selected VPN provider, e.g. expressvpn
   tsvpn_status.py ip --report     the same as text for the widget: {title, body, ok}
   tsvpn_status.py ip              public IP and location (asks ipinfo.io, falls back to ifconfig.co)
 
@@ -22,8 +25,11 @@ import sys
 import time
 import urllib.request
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
 DOCS = os.path.join(ROOT, "README.md")
+sys.path.insert(0, HERE)
+import vpn_providers  # noqa: E402
 
 
 def load_config():
@@ -42,14 +48,17 @@ def load_config():
     return cfg
 
 
-# Empty host = watch the first Tailscale device found.
-DEFAULT_HOST = load_config().get("TSVPN_HOST", "")
+# One VPN app per run: TSVPN_PROVIDER in config.env picks it, "auto" (and
+# an empty value) takes the first installed provider in vpn_providers.PROVIDERS.
+CONFIG = load_config()
+DEFAULT_HOST = CONFIG.get("TSVPN_HOST", "")
+PROVIDER = vpn_providers.select(CONFIG.get("TSVPN_PROVIDER", "auto"))
 SERVICES = ["tailscaled", "tailscale-over-vpn", "tailscale-vpn-guard"]
 SETTINGS_FILE = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
                              "tsvpn", "settings.json")
 DEFAULT_SETTINGS = {
     "notifications": True,   # tray pop-ups when something changes
-    "autoconnect": True,     # tray connects ExpressVPN on untrusted networks
+    "autoconnect": True,     # tray connects the VPN on untrusted networks
     "trusted": [],           # [{"mac": router (gateway) MAC address, "name": last seen network name}]
 }
 # NetworkManager connection types that are a real local network
@@ -214,21 +223,21 @@ def should_autoconnect(s, settings=None):
 
 
 def vpn_status():
-    code, out = run(["expressvpnctl", "status"])
-    v = {"installed": code != -1, "state": "Unknown", "region": "", "protocol": "", "networklock": ""}
-    _, state = run(["expressvpnctl", "get", "connectionstate"])
-    if state:
-        v["state"] = state
-    m = re.search(r"Connected to (\S+)", out)
-    if m:
-        v["region"] = m.group(1)
-    m = re.search(r"Protocol in use: (\S+)", out)
-    if m:
-        v["protocol"] = m.group(1)
-    m = re.search(r"Network Lock: (.+)", out)
-    if m:
-        v["networklock"] = m.group(1).strip()
-    v["connected"] = v["state"] == "Connected"
+    """The selected provider's state, plus what the app and scripts need to
+    know about it (name, tunnel interfaces, lock-row label, connect commands)."""
+    v = PROVIDER["status"]()
+    v["id"] = PROVIDER["id"]
+    v["name"] = PROVIDER["name"]
+    v["tunnels"] = tuple(PROVIDER["tunnels"])
+    v["lock_label"] = PROVIDER["lock_label"]
+    return v
+
+
+def vpn_summary():
+    """vpn_status() plus the raw status output of the app's own CLI (used by
+    check.sh, which shows it under the VPN section)."""
+    v = vpn_status()
+    _, v["raw"] = run([PROVIDER["cli"], "status"])
     return v
 
 
@@ -273,7 +282,7 @@ def collect(host=DEFAULT_HOST):
     s["vpn"] = vpn_status()
     s["network"] = network_status()
     s["web_route"] = route_dev("1.1.1.1") or "none"
-    s["web_protected"] = s["web_route"] == "tun0"
+    s["web_protected"] = s["web_route"] in s["vpn"]["tunnels"]
     s["tailscale"], s["host"] = tailscale_status(host)
     h = s["host"]
     h["route_dev"] = route_dev(h["ip"]) if h["ip"] else None
@@ -344,12 +353,15 @@ def evaluate(s, host=""):
 
 
 def demo(level="ok"):
-    """Made-up status for screenshots and testing. Contains no real data."""
+    """Made-up status for screenshots and testing. Contains no real data.
+    The VPN side shows the selected provider's demo values."""
     s = {
         "time": int(time.time()), "docs": DOCS,
-        "vpn": {"installed": True, "state": "Connected", "region": "germany-frankfurt-1",
-                "protocol": "LightwayUdp", "networklock": "enabled when connected", "connected": True},
-        "web_route": "tun0", "web_protected": True,
+        "vpn": {"installed": True, "state": "Connected", "region": PROVIDER["demo_region"],
+                "protocol": PROVIDER["demo_protocol"], "networklock": PROVIDER["demo_lock"],
+                "connected": True, "id": PROVIDER["id"], "name": PROVIDER["name"],
+                "tunnels": tuple(PROVIDER["tunnels"]), "lock_label": PROVIDER["lock_label"]},
+        "web_route": PROVIDER["tunnels"][0], "web_protected": True,
         "tailscale": {"state": "Running", "online": True, "self_ip": "100.64.0.2", "health": []},
         "host": {"name": "home-pc", "found": True, "ip": "100.64.0.10", "online": True, "path": "direct",
                  "os": "windows", "route_dev": "tailscale0", "reachable": True, "rtt_ms": 42.0, "dns": True},
@@ -379,14 +391,14 @@ def rows(s):
                  (n["name"] + (" · trusted" if n["trusted"] else " · untrusted" if n.get("identified", True)
                                else " · untrusted (router not identified)")) if n["connected"] else "none"))
     if v["connected"]:
-        rows.append(("ok", "ExpressVPN", "Connected · %s" % v["region"]))
+        rows.append(("ok", v["name"], "Connected · %s" % v["region"]))
     elif s["level"] == "bad":
-        rows.append(("bad", "ExpressVPN", v["state"]))
+        rows.append(("bad", v["name"], v["state"]))
     elif n["trusted"] and v["state"] in ("Disconnected", "Unknown", "Stopped"):
-        rows.append(("off", "ExpressVPN", "Off (trusted network)"))
+        rows.append(("off", v["name"], "Off (trusted network)"))
     else:
-        rows.append(("warn", "ExpressVPN", v["state"]))
-    rows.append(("ok" if v["networklock"] else "off", "Network Lock", v["networklock"] or "unknown"))
+        rows.append(("warn", v["name"], v["state"]))
+    rows.append(("ok" if v["networklock"] else "off", v["lock_label"], v["networklock"] or "unknown"))
     if s["web_protected"]:
         rows.append(("ok", "Web traffic", "through VPN"))
     elif n["trusted"]:
@@ -421,7 +433,7 @@ IP_SERVICES = [
 
 def public_ip(timeout=6):
     """Your public IP as the internet sees it: {ip, city, region, country, org,
-    location, source} or {error}. Through the VPN this is the ExpressVPN server."""
+    location, source} or {error}. Through the VPN this is the VPN server's IP."""
     errors = []
     for name, url, parse in IP_SERVICES:
         try:
@@ -446,7 +458,7 @@ def ip_report(s=None):
         return "IP lookup failed", info["error"]
     v, n = s["vpn"], s.get("network") or {}
     if s["web_protected"]:
-        how = "Through ExpressVPN" + (" (%s)" % v["region"] if v["region"] else "")
+        how = "Through %s" % v.get("name", "the VPN") + (" (%s)" % v["region"] if v["region"] else "")
     elif n.get("trusted"):
         how = "Direct, trusted network (%s)" % n.get("name", "")
     else:
@@ -459,8 +471,8 @@ def ip_report(s=None):
 
 
 ACTIONS = {
-    "vpn-connect": ["expressvpnctl", "connect"],
-    "vpn-disconnect": ["expressvpnctl", "disconnect"],
+    "vpn-connect": list(PROVIDER["connect"]),
+    "vpn-disconnect": list(PROVIDER["disconnect"]),
     "ts-up": ["tailscale", "up"],
     "ts-down": ["tailscale", "down"],
     "repair": ["pkexec", "systemctl", "restart", "tailscale-over-vpn.service", "tailscale-vpn-guard.service"],
@@ -483,6 +495,12 @@ if __name__ == "__main__":
         sys.exit(0 if code == 0 else 1)
     if args[:1] == ["network"]:
         print(json.dumps(network_status()))
+        sys.exit(0)
+    if args[:1] == ["provider"]:
+        print(PROVIDER["id"])
+        sys.exit(0)
+    if args[:1] == ["vpn"]:
+        print(json.dumps(vpn_summary()))
         sys.exit(0)
     if args[:2] == ["ip", "--report"]:
         title, body = ip_report()

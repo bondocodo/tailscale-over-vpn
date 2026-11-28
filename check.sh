@@ -1,5 +1,5 @@
 #!/bin/sh
-# Tailscale inside ExpressVPN — status check. No sudo needed, and nothing is
+# Tailscale inside a VPN — status check. No sudo needed, and nothing is
 # sent to outside services: every check is local.
 #   sh check.sh [host]      (default: TSVPN_HOST from config.env)
 DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -17,12 +17,25 @@ echo "Network"
 if [ -n "$TRUSTED" ]; then ok "on trusted network ${NET_NAME:-?} (VPN optional here)"
 else printf '  [INFO] %s\n' "on untrusted network ${NET_NAME:-?}"; fi
 
-echo "ExpressVPN"
-expressvpnctl status 2>/dev/null | grep -E 'Connected|Network Lock' | sed 's/^/         /'
-if [ "$(expressvpnctl get connectionstate 2>/dev/null)" = Connected ]; then ok "VPN connected"
+VPN=$(python3 -I "$DIR/app/tsvpn_status.py" vpn 2>/dev/null)
+VPN_NAME=$(printf '%s' "$VPN" | python3 -Ic 'import json,sys; print(json.load(sys.stdin)["name"])' 2>/dev/null)
+VPN_TUNNELS=$(printf '%s' "$VPN" | python3 -Ic 'import json,sys; print(",".join(json.load(sys.stdin)["tunnels"]))' 2>/dev/null)
+VPN_RAW=$(printf '%s' "$VPN" | python3 -Ic 'import json,sys; print(json.load(sys.stdin)["raw"])' 2>/dev/null)
+printf '%s' "$VPN" | grep -q '"installed": true' && VPN_INSTALLED=1 || VPN_INSTALLED=
+printf '%s' "$VPN" | grep -q '"connected": true' && VPN_UP=1 || VPN_UP=
+
+echo "VPN${VPN_NAME:+ ($VPN_NAME)}"
+[ -n "$VPN_RAW" ] && printf '%s\n' "$VPN_RAW" | grep -Ei 'connected|server|protocol|lock|switch' | sed 's/^/         /'
+if [ -n "$VPN_UP" ]; then ok "VPN connected"
+elif [ -z "$VPN_INSTALLED" ]; then bad "VPN app not installed or not in PATH"
 elif [ -n "$TRUSTED" ]; then ok "VPN off (trusted network)"
 else bad "VPN not connected"; fi
-if ip route get 1.1.1.1 2>/dev/null | grep -q 'dev tun0'; then ok "internet traffic goes through the VPN (tun0)"
+DEV=$(ip route get 1.1.1.1 2>/dev/null | sed -n 's/.*dev \([^ ]*\).*/\1/p')
+THROUGH=
+for t in $(printf '%s' "$VPN_TUNNELS" | tr ',' ' '); do
+  [ "$DEV" = "$t" ] && THROUGH=1
+done
+if [ -n "$THROUGH" ]; then ok "internet traffic goes through the VPN ($DEV)"
 elif [ -n "$TRUSTED" ]; then ok "internet traffic goes out directly (trusted network)"
 else bad "internet traffic is NOT going through the VPN"; fi
 

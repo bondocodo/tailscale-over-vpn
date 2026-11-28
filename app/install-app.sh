@@ -48,7 +48,7 @@ cat > "$APPS/tsvpn-status.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=Tailscale VPN Status
-Comment=Monitor ExpressVPN and your Tailscale host
+Comment=Monitor your VPN and your Tailscale host
 Exec=python3 "$APPDIR/tsvpn_tray.py" --window
 Icon=$APPDIR/icons/tsvpn-green.svg
 Categories=Network;System;Monitor;

@@ -1,6 +1,5 @@
 #!/bin/sh
-# Tailscale inside ExpressVPN — full setup.
-# Reproduces everything configured on 2026-11-20. Safe to run again.
+# Tailscale inside a VPN — full setup. Safe to run again.
 #
 #   sudo sh setup.sh
 #
@@ -9,21 +8,35 @@ set -e
 [ "$(id -u)" -eq 0 ] || { echo "Run with sudo: sudo sh $0"; exit 1; }
 USER_NAME="${SUDO_USER:-}"
 as_user() { if [ -n "$USER_NAME" ]; then sudo -u "$USER_NAME" "$@"; else "$@"; fi; }
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+PROVIDER="$(python3 -I "$ROOT/app/tsvpn_status.py" provider 2>/dev/null || true)"
+[ -n "$PROVIDER" ] || { echo "Could not pick a VPN provider (TSVPN_PROVIDER in config.env, or installed: expressvpnctl, protonvpn)"; exit 1; }
 
-echo "== 1/6 ExpressVPN: background mode, no connect at startup, block LAN access, Network Lock 'when connected'"
-# autoconnect stays off: the tray app connects the VPN when you join a network
-# you haven't marked as trusted (tsvpn trust), and leaves it off on trusted ones.
-as_user expressvpnctl background enable
-as_user expressvpnctl set autoconnect false
-as_user expressvpnctl set allowlan false
-# 'false' = "enabled when connected" (blocks traffic if the VPN drops, but lets
-# you disconnect on purpose). 'true' = "always enabled" (no internet without VPN).
-expressvpnctl set networklock false
+echo "== 1/6 VPN ($PROVIDER): settings for Tailscale to run alongside it"
+case "$PROVIDER" in
+  expressvpn)
+    # autoconnect stays off: the tray app connects the VPN when you join a network
+    # you haven't marked as trusted (tsvpn trust), and leaves it off on trusted ones.
+    as_user expressvpnctl background enable
+    as_user expressvpnctl set autoconnect false
+    as_user expressvpnctl set allowlan false
+    # 'false' = "enabled when connected" (blocks traffic if the VPN drops, but lets
+    # you disconnect on purpose). 'true' = "always enabled" (no internet without VPN).
+    expressvpnctl set networklock false
+    ;;
+  protonvpn)
+    # Standard kill switch: blocks traffic if the VPN drops while connected, but
+    # lets you disconnect on purpose. "off" would leave traffic unprotected.
+    as_user protonvpn config set kill-switch standard
+    ;;
+  *)
+    echo "Unknown VPN provider: $PROVIDER (known: expressvpn, protonvpn)"; exit 1;;
+esac
 
-echo "== 2/6 Routing service: Tailscale addresses go to tailscale0 before ExpressVPN's catch-all"
+echo "== 2/6 Routing service: Tailscale addresses go to tailscale0 before the VPN's catch-all rule"
 cat > /etc/systemd/system/tailscale-over-vpn.service <<'EOF'
 [Unit]
-Description=Route Tailscale traffic ahead of ExpressVPN's catch-all rule
+Description=Route Tailscale traffic ahead of the VPN's catch-all rule
 After=network-online.target tailscaled.service
 Wants=network-online.target
 
@@ -37,11 +50,12 @@ ExecStop=/bin/sh -c 'ip rule del priority 60 2>/dev/null; ip -6 rule del priorit
 WantedBy=multi-user.target
 EOF
 
-echo "== 3/6 Firewall guard: allow traffic out through tailscale0 past ExpressVPN's Network Lock"
+echo "== 3/6 Firewall guard: allow traffic out through tailscale0 past the VPN's Network Lock"
 cat > /usr/local/sbin/tailscale-vpn-guard <<'EOF'
 #!/bin/sh
-# Keeps "accept out tailscale0" as the first OUTPUT rule. ExpressVPN rebuilds
-# its firewall on every reconnect, so this re-checks every 5 seconds.
+# Keeps "accept out tailscale0" as the first OUTPUT rule. VPN apps rebuild
+# their firewall (Network Lock or kill switch) on reconnects, so this
+# re-checks every 5 seconds.
 RULE="-o tailscale0 -j ACCEPT"
 ensure() {
   first=$($1 -w -S OUTPUT 2>/dev/null | sed -n 2p)
@@ -62,7 +76,7 @@ chmod 755 /usr/local/sbin/tailscale-vpn-guard
 
 cat > /etc/systemd/system/tailscale-vpn-guard.service <<'EOF'
 [Unit]
-Description=Keep Tailscale traffic allowed through ExpressVPN Network Lock
+Description=Keep Tailscale traffic allowed past the VPN's Network Lock or kill switch
 After=network-online.target tailscaled.service
 Wants=network-online.target
 

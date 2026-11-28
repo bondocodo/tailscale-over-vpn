@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Tray app for Tailscale inside ExpressVPN: tray icon, status window,
+"""Tray app for Tailscale inside a VPN: tray icon, status window,
 quick actions, notifications when something changes (can be switched off),
-trusted networks, and connecting ExpressVPN on untrusted networks."""
+trusted networks, and connecting the VPN on untrusted networks."""
 import fcntl
 import os
 import signal
@@ -94,7 +94,7 @@ class StatusWindow(Gtk.Window):
                 ("trusted", "Trust this network",
                  "On a trusted network the VPN stays off and the icon isn't red"),
                 ("autoconnect", "Connect VPN on untrusted networks",
-                 "Connect ExpressVPN when you join a network that isn't trusted"),
+                 "Connect the VPN when you join a network that isn't trusted"),
                 ("notifications", "Notifications",
                  "Pop-ups when the VPN, web traffic or the watched device changes"))):
             name = Gtk.Label(label=label, xalign=0)
@@ -243,7 +243,7 @@ class TrayApp:
         self.window.set_switches(s, self.settings)
 
     def auto_connect(self, s):
-        """Connect ExpressVPN once each time you join an untrusted network.
+        """Connect the VPN once each time you join an untrusted network.
         Disconnecting by hand afterwards is respected until the network changes."""
         key = tuple(s["network"]["ids"])
         if key != self.net_key:
@@ -253,8 +253,8 @@ class TrayApp:
             return
         self.auto_pending = False
         if backend.should_autoconnect(s, self.settings):
-            self.notify(s["summary"], "Untrusted network (%s): connecting ExpressVPN" % s["network"]["name"],
-                        "warn")
+            self.notify(s["summary"], "Untrusted network (%s): connecting %s"
+                        % (s["network"]["name"], s["vpn"]["name"]), "warn")
             self.action("vpn-connect")
 
     def tick(self):
@@ -304,9 +304,9 @@ class TrayApp:
     def notify_changes(self, old, s):
         msgs = []
         if old["vpn"]["connected"] and not s["vpn"]["connected"]:
-            msgs.append("ExpressVPN disconnected (%s)" % s["vpn"]["state"])
+            msgs.append("%s disconnected (%s)" % (s["vpn"]["name"], s["vpn"]["state"]))
         if not old["vpn"]["connected"] and s["vpn"]["connected"]:
-            msgs.append("ExpressVPN connected · %s" % s["vpn"]["region"])
+            msgs.append("%s connected · %s" % (s["vpn"]["name"], s["vpn"]["region"]))
         if old["host"]["reachable"] and not s["host"]["reachable"]:
             msgs.append("%s stopped answering" % s["host"]["name"])
         if not old["host"]["reachable"] and s["host"]["reachable"]:

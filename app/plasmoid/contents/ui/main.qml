@@ -23,7 +23,8 @@ PlasmoidItem {
     property int statusSeq: 0       // newest status check asked for
     // Actions in progress: name -> {deadline}. An action stays here until the
     // status shows its result (VPN actually connected, etc.), not just until
-    // its command returns: expressvpnctl connect returns before the tunnel is up.
+    // its command returns: the provider's connect command can return before
+    // the tunnel is up.
     property var pendingAction: ({})
     property bool ipBusy: false
     readonly property bool busy: Object.keys(pendingAction).length > 0 || ipBusy
@@ -56,7 +57,7 @@ PlasmoidItem {
         ? PlasmaCore.Types.NoBackground | PlasmaCore.Types.ConfigurableBackground
         : PlasmaCore.Types.DefaultBackground | PlasmaCore.Types.ConfigurableBackground
     toolTipMainText: st ? st.summary : "Checking…"
-    toolTipSubText: st && st.problems.length ? st.problems.join("\n") : (st ? (st.vpn.connected ? "ExpressVPN " + st.vpn.region : "Trusted network " + st.network.name) + " · " + st.host.name + " " + Math.round(st.host.rtt_ms || 0) + " ms" : "")
+    toolTipSubText: st && st.problems.length ? st.problems.join("\n") : (st ? (st.vpn.connected ? st.vpn.name + (st.vpn.region ? " · " + st.vpn.region : "") : "Trusted network " + st.network.name) + " · " + st.host.name + " " + Math.round(st.host.rtt_ms || 0) + " ms" : "")
 
     preferredRepresentation: Plasmoid.formFactor === PlasmaCore.Types.Planar ? fullRepresentation : compactRepresentation
     // Show the full view whenever there's room for it; without these Plasma

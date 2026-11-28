@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""tsvpn: Tailscale inside ExpressVPN, from the command line.
+"""tsvpn: Tailscale inside a VPN, from the command line.
 
 Usage: tsvpn [command] [options]
 
@@ -13,7 +13,8 @@ Status
   demo [ok|warn|bad|trusted]      Show made-up status (for screenshots/testing).
 
 Control
-  vpn on|off                      Connect or disconnect ExpressVPN.
+  vpn on|off                      Connect or disconnect the VPN
+                                  (ExpressVPN, ProtonVPN, ...).
   tailscale on|off                Turn Tailscale on or off (alias: ts).
   repair                          Restart the helper services (asks for your password).
 
@@ -39,6 +40,7 @@ Setup
   help                            Show this help.
 
 The watched device comes from TSVPN_HOST in config.env next to this file, or --host.
+The VPN app to use comes from TSVPN_PROVIDER there (expressvpn, protonvpn, or auto).
 """
 import json
 import os
