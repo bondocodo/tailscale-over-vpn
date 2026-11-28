@@ -117,8 +117,8 @@ connect commands the buttons use, and which tunnel interface counts as protected
 
 | `TSVPN_PROVIDER` | App | Tunnel interface | Lock feature | State |
 |---|---|---|---|---|
-| `expressvpn` | ExpressVPN Linux app, `expressvpnctl` command | `tun0` | Network Lock | Tested on Ubuntu 26.04 (see below) |
-| `protonvpn` | Proton VPN CLI for Linux (official, `protonvpn` command) | `proton0` (WireGuard) | Kill switch (`standard`) | New: written against Proton's official CLI, not yet exercised on a live connection |
+| `expressvpn` | ExpressVPN Linux app, `expressvpnctl` command | `tun0` | Network Lock | Tested on Ubuntu 26.04 |
+| `protonvpn` | Proton VPN CLI for Linux (official, `protonvpn` command) | `proton0` | Kill switch (`standard`) | Tested on Ubuntu 26.04 (CLI 1.1.1, live) |
 
 To add another VPN app, add an entry to `PROVIDERS` there — the status app, tray app,
 widget, `check.sh` and the setup scripts pick it up from that one place.
@@ -131,22 +131,23 @@ Tested on:
 |---|---|
 | OS | Ubuntu 26.04 LTS |
 | Desktop | KDE Plasma 6.6 (Wayland), for the widget |
-| ExpressVPN | Linux app 14.3, with the `expressvpnctl` command, Lightway protocol |
+| ExpressVPN | Linux app 14.3, with the `expressvpnctl` command |
+| ProtonVPN | CLI 1.1.1 + daemon 0.14.2 (official repo), `protun-smart` protocol |
 | Tailscale | 1.104 |
 | Python | 3.14, with PyGObject, GTK 3, Ayatana AppIndicator and libnotify, for the tray app |
 
-The ProtonVPN support targets the
+The ProtonVPN support uses the
 [official Proton VPN CLI for Linux](https://protonvpn.com/support/use-linux-cli)
-(`protonvpn` 1.x, signed in with `protonvpn signin`). The ExpressVPN setup shown in the
-version table above is what the rest of this file was verified against.
+(`protonvpn` 1.x, signed in with `protonvpn signin`). Both provider setups in the
+version table above were exercised live on this system.
 
 It also assumes:
 
 - systemd, `ufw`, and `iptables` (nftables backend).
 - The VPN app routes all traffic into its on-machine tunnel interface and keeps a
   firewall of its own while connected (ExpressVPN's Network Lock, ProtonVPN's kill
-  switch). Providers name their tunnel: `tun0` (ExpressVPN) or `proton0` (ProtonVPN,
-  as used by the Proton VPN Linux app for WireGuard).
+  switch). Providers name their tunnel: `tun0` (ExpressVPN) or `proton0` (ProtonVPN —
+  also where Proton's kill-switch interface, `pvpnksintrf0`, lives alongside).
 - Tailscale uses its default routing table (52) and interface (`tailscale0`).
 
 Other distributions or desktops will probably work for the setup scripts. The tray app

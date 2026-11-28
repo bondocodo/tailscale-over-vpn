@@ -61,8 +61,10 @@ def expressvpn_status():
 def protonvpn_status():
     """`protonvpn` (the official CLI) state. `protonvpn status` prints e.g.
     "Status: Connected / Server: CH#1 in Zurich, Switzerland / Load: 42% /
-    Protocol: wireguard" and just "Status: Disconnected" when off."""
-    code, out = run(["protonvpn", "status"])
+    Protocol: wireguard" and just "Status: Disconnected" when off.
+    The daemon starts on demand (D-Bus activation), which can take a while on
+    a cold call: use a longer timeout than the 4 s default."""
+    code, out = run(["protonvpn", "status"], timeout=15)
     v = {"installed": code != -1, "state": "Unknown", "region": "", "protocol": "", "networklock": ""}
     v["connected"] = bool(re.search(r"^Status: Connected\s*$", out, re.M))
     v["state"] = "Connected" if v["connected"] else "Disconnected"
@@ -72,7 +74,7 @@ def protonvpn_status():
         m = re.search(r"^Protocol: (\S+)", out, re.M)
         v["protocol"] = m.group(1) if m else ""
         v["state"] = "Connected"
-    _, cfg = run(["protonvpn", "config", "list"])
+    _, cfg = run(["protonvpn", "config", "list"], timeout=15)
     m = re.search(r"^kill-switch\s+(\S+)", cfg, re.M)
     if m:
         v["networklock"] = m.group(1)
