@@ -13,7 +13,7 @@ BIN="$HOME/.local/bin"
 ROOT="$(dirname "$APPDIR")"
 
 if [ "$1" = remove ]; then
-  pkill -f "^python3 $APPDIR/tsvpn_tray.py" 2>/dev/null || true
+  pkill -f "$APPDIR/tsvpn_tray.py" 2>/dev/null || true
   rm -f "$APPS/tsvpn-status.desktop" "$AUTOSTART/tsvpn-status.desktop"
   kpackagetool6 -t Plasma/Applet -r "$WIDGET_ID" 2>/dev/null || true
   [ "$(readlink "$BIN/tsvpn")" = "$ROOT/tsvpn" ] && rm -f "$BIN/tsvpn"
@@ -58,7 +58,8 @@ sed 's|--window||' "$APPS/tsvpn-status.desktop" > "$AUTOSTART/tsvpn-status.deskt
 echo "X-GNOME-Autostart-Delay=5" >> "$AUTOSTART/tsvpn-status.desktop"
 
 echo "== Starting tray app"
-pkill -f "^python3 $APPDIR/tsvpn_tray.py" 2>/dev/null || true
+# Not anchored: the autostarted tray runs as /usr/bin/python3, not python3
+pkill -f "$APPDIR/tsvpn_tray.py" 2>/dev/null || true
 sleep 1
 nohup python3 "$APPDIR/tsvpn_tray.py" >/dev/null 2>&1 &
 

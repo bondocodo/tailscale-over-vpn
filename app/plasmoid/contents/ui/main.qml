@@ -57,7 +57,7 @@ PlasmoidItem {
         ? PlasmaCore.Types.NoBackground | PlasmaCore.Types.ConfigurableBackground
         : PlasmaCore.Types.DefaultBackground | PlasmaCore.Types.ConfigurableBackground
     toolTipMainText: st ? st.summary : "Checking…"
-    toolTipSubText: st && st.problems.length ? st.problems.join("\n") : (st ? (st.vpn.connected ? st.vpn.name + (st.vpn.region ? " · " + st.vpn.region : "") : "Trusted network " + st.network.name) + " · " + st.host.name + " " + Math.round(st.host.rtt_ms || 0) + " ms" : "")
+    toolTipSubText: st && st.problems.length ? st.problems.join("\n") : (st ? (st.vpn.connected ? st.vpn.name + (st.vpn.region ? " · " + st.vpn.region : "") : "Trusted network " + st.network.name) + (st.tailscale.state === "Running" ? " · " + st.host.name + " " + Math.round(st.host.rtt_ms || 0) + " ms" : " · Tailscale is off") : "")
 
     preferredRepresentation: Plasmoid.formFactor === PlasmaCore.Types.Planar ? fullRepresentation : compactRepresentation
     // Show the full view whenever there's room for it; without these Plasma

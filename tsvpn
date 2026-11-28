@@ -10,7 +10,8 @@ Status
                                   that contacts an outside service).
   watch [--interval N]            Live status, refreshed every N seconds (default 5).
   check                           Run the full local check (check.sh).
-  demo [ok|warn|bad|trusted]      Show made-up status (for screenshots/testing).
+  demo [ok|warn|bad|trusted|ts-off]
+                                  Show made-up status (for screenshots/testing).
 
 Control
   vpn on|off                      Connect or disconnect the VPN
@@ -102,8 +103,8 @@ def cmd_status(args):
 
 def cmd_demo(args):
     level = args[0] if args else "ok"
-    if level not in list(EXIT) + ["trusted"]:
-        die("demo level must be ok, warn, bad or trusted")
+    if level not in list(EXIT) + ["trusted", "ts-off"]:
+        die("demo level must be ok, warn, bad, trusted or ts-off")
     s = backend.demo(level)
     print(json.dumps(s, indent=2) if "--json" in args else render(s))
     return EXIT[s["level"]]

@@ -164,10 +164,11 @@ needs a desktop with a system tray, and the widget needs Plasma 6.
 
 ## Screenshots
 
-Shown with made-up demo data (`python3 app/tsvpn_status.py --demo ok|warn|bad|trusted`).
+Shown with made-up demo data (`python3 app/tsvpn_status.py --demo ok|warn|bad|trusted|ts-off`).
 
 **Status window:** green when everything checks out, yellow when the Tailscale side has
-a problem, red when there's a risk of leakage.
+a problem, red when there's a risk of leakage. Tailscale you turned off yourself is
+grey, not yellow: the badge stays green and the summary notes "Tailscale is off".
 
 | All good | Watched device not answering | VPN off (leak risk) | Trusted network, VPN off |
 |---|---|---|---|

@@ -5,7 +5,8 @@ No root needed.
 
   tsvpn_status.py                 print status as JSON
   tsvpn_status.py --host NAME     check a different Tailscale device
-  tsvpn_status.py --demo LEVEL    made-up status (ok | warn | bad | trusted) for screenshots
+  tsvpn_status.py --demo LEVEL    made-up status (ok | warn | bad | trusted | ts-off)
+                                  for screenshots
   tsvpn_status.py action ACTION   vpn-connect | vpn-disconnect | ts-up | ts-down | repair |
                                   trust | untrust (the current network)
   tsvpn_status.py network         current network and whether it is trusted
@@ -350,13 +351,17 @@ def evaluate(s, host=""):
     #   bad  (red)    risk of leakage: web traffic is not going through the VPN
     #   warn (yellow) no leak, but something is not working (Tailscale, host, helpers)
     #   ok   (green)  everything checks out
+    #   off  (grey)   switched off on purpose, so not a problem
     # On a trusted network, web traffic outside the VPN is expected, so it is
     # never red there; a VPN that says connected but leaks is still yellow.
+    # Tailscale you turned off yourself is grey too: its host checks are not
+    # meaningful then, the badge stays green and the summary notes it is off.
     problems = []
     v, t = s["vpn"], s["tailscale"]
     n = s.setdefault("network", {"name": "unknown", "ids": [], "connected": False,
                                      "identified": False, "trusted": False})
     trusted = n["trusted"]
+    ts_off = t["state"] == "Stopped"
     leak = not s["web_protected"]
     transitional = v["state"] in ("Interrupted", "Reconnecting", "Connecting", "DisconnectingToReconnect")
     if v["connected"] and leak:
@@ -369,7 +374,9 @@ def evaluate(s, host=""):
         problems.append("VPN is " + v["state"].lower() + note)
     elif not v["connected"] and not trusted:
         problems.append("VPN is off: web traffic is visible to this network")
-    if t["state"] != "Running":
+    if ts_off:
+        pass    # Tailscale is off on purpose: its checks show grey, see rows()
+    elif t["state"] != "Running":
         problems.append("Tailscale is " + t["state"].lower())
     elif not h["found"]:
         problems.append((host or "No device") + " not found in your tailnet")
@@ -377,7 +384,7 @@ def evaluate(s, host=""):
         problems.append(h["name"] + " is not answering" + ("" if h["online"] else " (Tailscale shows it offline)"))
     elif not h["dns"]:
         problems.append(h["name"] + " name does not resolve; use " + h["ip"])
-    if h["ip"] and h["route_dev"] and h["route_dev"] != "tailscale0":
+    if not ts_off and h["ip"] and h["route_dev"] and h["route_dev"] != "tailscale0":
         problems.append("traffic to " + h["name"] + " goes via " + h["route_dev"] + ", not Tailscale (routing rule)")
     for name, st in s["services"].items():
         if st != "active":
@@ -390,7 +397,8 @@ def evaluate(s, host=""):
 
     lead = "Trusted network" if trusted and not v["connected"] else "Protected"
     if level == "ok":
-        s["summary"] = lead + " · " + h["name"] + " reachable"
+        s["summary"] = (lead + " · Tailscale is off" if ts_off
+                        else lead + " · " + h["name"] + " reachable")
     else:
         first = problems[0][0].upper() + problems[0][1:]
         s["summary"] = (lead + " · " + problems[0]) if (level == "warn" and (v["connected"] or trusted)) else first
@@ -425,6 +433,13 @@ def demo(level="ok"):
     elif level == "bad":
         s["vpn"].update(state="Disconnected", connected=False, region="")
         s["web_route"], s["web_protected"] = "wlan0", False
+    elif level == "ts-off":
+        # Trusted network, VPN off, Tailscale switched off on purpose
+        s["vpn"].update(state="Disconnected", connected=False, region="")
+        s["web_route"], s["web_protected"] = "wlan0", False
+        s["network"].update(name="Home Wi-Fi", trusted=True)
+        s["tailscale"].update(state="Stopped", online=False, self_ip="")
+        s["host"].update(reachable=False, rtt_ms=None, dns=False, route_dev=None)
     return evaluate(s, "home-pc")
 
 
@@ -451,16 +466,24 @@ def rows(s):
         rows.append(("ok", "Web traffic", "direct (%s, trusted network)" % s["web_route"]))
     else:
         rows.append(("bad", "Web traffic", "visible to this network (%s)" % s["web_route"]))
-    rows.append(("ok" if t["state"] == "Running" else "warn", "Tailscale",
-                 t["state"] + (" · " + t["self_ip"] if t["self_ip"] and t["state"] == "Running" else "")))
-    if h["reachable"]:
-        hv = "%s · %.0f ms · %s" % (h["ip"], h["rtt_ms"] or 0, h["path"] or "connected")
-        rows.append(("ok", h["name"], hv))
-    elif h["found"]:
-        rows.append(("warn", h["name"], "not answering" + ("" if h["online"] else " · offline")))
+    ts_off = t["state"] == "Stopped"
+    if t["state"] == "Running":
+        rows.append(("ok", "Tailscale", t["state"] + (" · " + t["self_ip"] if t["self_ip"] else "")))
     else:
-        rows.append(("warn", h["name"], "not found"))
-    rows.append(("ok" if h["dns"] else "warn", "Name lookup", "working" if h["dns"] else "not working"))
+        rows.append(("off" if ts_off else "warn", "Tailscale", "Off" if ts_off else t["state"]))
+    if ts_off:
+        # Nothing tailnet-side can be checked while Tailscale is off
+        rows.append(("off", h["name"], "not reachable · Tailscale is off"))
+        rows.append(("off", "Name lookup", "not working · Tailscale is off"))
+    else:
+        if h["reachable"]:
+            hv = "%s · %.0f ms · %s" % (h["ip"], h["rtt_ms"] or 0, h["path"] or "connected")
+            rows.append(("ok", h["name"], hv))
+        elif h["found"]:
+            rows.append(("warn", h["name"], "not answering" + ("" if h["online"] else " · offline")))
+        else:
+            rows.append(("warn", h["name"], "not found"))
+        rows.append(("ok" if h["dns"] else "warn", "Name lookup", "working" if h["dns"] else "not working"))
     bad_services = [n for n, st in s["services"].items() if st != "active"]
     rows.append(("ok" if not bad_services and s["routing_rule"] else "warn", "Helper services",
                  "running" if not bad_services and s["routing_rule"] else "needs repair"))
